@@ -56,8 +56,8 @@ async function main() {
 
     const uid = user._id;
     const [activities, orders] = await Promise.all([
-      activityCol.find({ userId: uid }).toArray(),
-      orderCol.find({ userId: uid }).toArray(),
+      activityCol.find({ $or: [{ userId: uid }, { userId: String(uid) }] }).toArray(),
+      orderCol.find({ $or: [{ userId: uid }, { userId: String(uid) }] }).toArray(),
     ]);
 
     const features = extractCustomerFeatures({

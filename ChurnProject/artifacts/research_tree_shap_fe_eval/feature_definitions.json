@@ -1,0 +1,42 @@
+{
+  "recency_spread": {
+    "formula": "days_since_last_order - days_since_last_login",
+    "description": "Gap between order inactivity and login inactivity. Measures if user visits without buying.",
+    "point_in_time": true
+  },
+  "order_inactivity_ratio": {
+    "formula": "days_since_last_order / (tenure_days + 1.0)",
+    "description": "Proportion of customer lifetime spent without placing an order.",
+    "point_in_time": true
+  },
+  "recent_spend_share": {
+    "formula": "spend_30d / (total_spend + 1.0)",
+    "description": "Share of total historical revenue generated in the trailing 30 days.",
+    "point_in_time": true
+  },
+  "recent_order_share": {
+    "formula": "orders_30d / (order_count + 1.0)",
+    "description": "Share of total lifetime orders placed in the trailing 30 days.",
+    "point_in_time": true
+  },
+  "activity_density": {
+    "formula": "activity_event_count_30d / (active_days_30d + 1.0)",
+    "description": "Mean daily interaction volume per active day in the trailing 30 days.",
+    "point_in_time": true
+  },
+  "cart_conversion_rate": {
+    "formula": "orders_30d / (cart_actions_30d + 1.0)",
+    "description": "Conversion efficiency from cart engagement to completed orders.",
+    "point_in_time": true
+  },
+  "browse_breadth_rate": {
+    "formula": "distinct_products_viewed_30d / (product_views_30d + 1.0)",
+    "description": "Catalog exploration breadth relative to total view impressions.",
+    "point_in_time": true
+  },
+  "is_dormant_30d": {
+    "formula": "(activity_event_count_30d == 0) & (orders_30d == 0)",
+    "description": "Binary flag indicating complete 30-day behavioural disengagement.",
+    "point_in_time": true
+  }
+}

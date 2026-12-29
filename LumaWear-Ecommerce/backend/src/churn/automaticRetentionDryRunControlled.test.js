@@ -39,7 +39,7 @@ test("Controlled Read-Only / Dry-Run Automatic Retention Pipeline Test", async (
 
   // STEP 1: Basic Eligibility Check
   await t.test("1. Basic eligibility evaluates to true for 82% churn risk customer", () => {
-    const eligibility = isEligibleForAutomaticRetention(mockCustomer, mockPrediction, { threshold: 0.70 });
+    const eligibility = isEligibleForAutomaticRetention(mockCustomer, mockPrediction);
     assert.equal(eligibility.eligible, true);
     assert.equal(eligibility.skipReason, null);
     assert.equal(eligibility.churnProbability, 0.82);

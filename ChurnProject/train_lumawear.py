@@ -3,16 +3,13 @@ train_lumawear.py
 
 Train and serialize the LumaWear-native XGBoost churn model.
 Uses schema_inferrer to auto-detect the 21 LumaWear features,
-trains with 5-fold StratifiedKFold cross-validation, computes SHAP values,
-serializes all artifacts into artifacts/{dataset_hash}/, and updates active_model.txt.
+trains with customer-grouped validation, computes SHAP values, and serializes
+the result to a candidate artifact. Promotion requires the explicit --promote flag.
 """
 
-import sys
-import json
-import numpy as np
+import argparse
 import pandas as pd
 from pathlib import Path
-from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score
 
 from utils.schema_inferrer import infer_schema
 from backend.trainer import train_model, load_artifacts
@@ -49,6 +46,19 @@ def progress_logger(step: str, pct: int):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Train a customer-grouped churn model candidate.")
+    parser.add_argument(
+        "--promote",
+        action="store_true",
+        help="Set the newly trained candidate as active after training. Use only after independent validation.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Candidate artifact directory (defaults to artifacts/candidate_xgb_groupcv_<dataset-hash>).",
+    )
+    args = parser.parse_args()
+
     print("=" * 65)
     print(" LUMAWEAR CHURN MODEL TRAINING — PHASE 3")
     print("=" * 65)
@@ -92,7 +102,11 @@ def main():
     print("   [OK] Schema matches all 21 LumaWear-native specifications exactly.")
 
     # ── Model Training ────────────────────────────────────────────────────────
-    artifacts_dir = Path("artifacts") / schema["dataset_hash"]
+    artifacts_dir = (
+        Path(args.output_dir)
+        if args.output_dir
+        else Path("artifacts") / f"candidate_xgb_groupcv_{schema['dataset_hash']}"
+    )
     print(f"\n3. Training XGBoost model with 5-fold CV into {artifacts_dir}...")
 
     result = train_model(
@@ -103,38 +117,43 @@ def main():
     )
 
     # ── Validation & Evaluation ───────────────────────────────────────────────
-    print("\n4. Evaluating model performance & confusion matrix...")
+    print("\n4. Loading candidate artifacts and verifying inference...")
     artifacts = load_artifacts(artifacts_dir)
     pipeline = artifacts["pipeline"]
 
     X = df[schema["numeric_cols"] + schema["categorical_cols"]]
     y = df[schema["target_col"]].astype(int)
 
-    y_pred_proba = pipeline.predict_proba(X)[:, 1]
-    y_pred = (y_pred_proba >= 0.5).astype(int)
-
-    cm = confusion_matrix(y, y_pred)
-    tn, fp, fn, tp = cm.ravel()
-
     print("\n" + "=" * 65)
     print(" TRAINING & EVALUATION REPORT")
     print("=" * 65)
     print(f"- Dataset Identifier (Hash): {result['dataset_hash']}")
-    print(f"- Training Row Count:        {result['n_rows']:,}")
+    print(f"- Total Dataset Rows:        {result['n_rows']:,}")
     print(f"- Raw Feature Count:         {result['n_features']} (20 numeric, 1 categorical)")
     print(f"- Post-OHE Feature Count:    {len(result['feature_order'])}")
     print(f"- Churn Class Distribution:  churn=0: {(y == 0).sum():,} ({(y == 0).mean()*100:.2f}%), churn=1: {(y == 1).sum():,} ({(y == 1).mean()*100:.2f}%)")
-    print(f"- 5-Fold CV ROC-AUC:         {result['auc_cv']:.4f} +- {result.get('auc_cv_std', 0.0):.4f}")
-    print(f"- Training ROC-AUC:          {result['auc_test']:.4f}")
+    print("\n--- Model Generalization & Overfitting Audit ---")
+    print(f"- Dev In-Sample Train ROC-AUC: {result['auc_train']:.4f}")
+    print(f"- 5-Fold Row-Level CV ROC-AUC: {result.get('auc_cv_row', 0.0):.4f} +- {result.get('auc_cv_row_std', 0.0):.4f}")
+    if result.get("auc_cv_group"):
+        print(f"- 5-Fold Group-Level CV ROC-AUC: {result['auc_cv_group']:.4f} +- {result.get('auc_cv_group_std', 0.0):.4f}")
+    print(f"- Overfitting Gap (Train - CV): {result.get('overfit_gap', 0.0):.4f}")
+    print("\n--- Historical Holdout Diagnostics (Not an Independent Test) ---")
+    print("This cohort has been inspected in prior development; do not treat these values as an unbiased final test score.")
+    eval_info = result.get("evaluation", {})
+    print(f"- Test Cohort Size:          {eval_info.get('test_rows', 'N/A')} rows ({eval_info.get('test_customers', 'N/A')} unique customers)")
+    print(f"- Diagnostic ROC-AUC:        {result['auc_test']:.4f}")
+    print(f"- Diagnostic PR-AUC:         {result.get('pr_auc_test', 0.0):.4f}")
+    print(f"- Diagnostic Accuracy:       {result.get('accuracy_test', 0.0)*100:.2f}%")
+    print(f"- Diagnostic Precision:      {result.get('precision_test', 0.0):.4f}")
+    print(f"- Diagnostic Recall:         {result.get('recall_test', 0.0):.4f}")
+    print(f"- Diagnostic F1-Score:       {result.get('f1_test', 0.0):.4f}")
+    cm_test = result.get("confusion_matrix_test", {})
+    print(f"\nDiagnostic Confusion Matrix (threshold = {result['classification_threshold']:.2f}):")
+    print(f"  TN: {cm_test.get('tn', 0):,}  |  FP: {cm_test.get('fp', 0):,}")
+    print(f"  FN: {cm_test.get('fn', 0):,}  |  TP: {cm_test.get('tp', 0):,}")
     print(f"- Training Duration:         {result['duration_seconds']}s")
     print(f"- Artifact Directory:        {artifacts_dir.resolve()}")
-    print("\nConfusion Matrix (threshold = 0.50):")
-    print(f"  TN (Retained predicted Retained): {tn:,}")
-    print(f"  FP (Retained predicted Churned):  {fp:,}")
-    print(f"  FN (Churned predicted Retained):  {fn:,}")
-    print(f"  TP (Churned predicted Churned):   {tp:,}")
-    print("\nClassification Report:")
-    print(classification_report(y, y_pred, target_names=["Retained (0)", "Churned (1)"]))
 
     print("\nTop 10 Features by Global SHAP Importance:")
     for feat, score in list(result["feature_importance"].items())[:10]:
@@ -156,13 +175,16 @@ def main():
     print(f"   [OK] Sample prediction test passed: P(churn) = {sample_proba:.4f}")
 
     # ── Set Active Model ──────────────────────────────────────────────────────
-    print(f"\n6. Updating active_model.txt to '{schema['dataset_hash']}'...")
-    set_active_model(schema["dataset_hash"])
-    active_dir = get_active_model_dir()
-    print(f"   [OK] Active model is now: {active_dir.name}")
+    if args.promote:
+        print(f"\n6. Promoting candidate '{artifacts_dir.name}' as requested...")
+        set_active_model(artifacts_dir.name)
+        active_dir = get_active_model_dir()
+        print(f"   [OK] Active model is now: {active_dir.name}")
+    else:
+        print("\n6. Candidate remains inactive. Promote only after a genuinely independent evaluation.")
 
     print("\n" + "=" * 65)
-    print(" PHASE 3 COMPLETE: LUMAWEAR MODEL SUCCESSFULLY TRAINED & ACTIVE")
+    print(" PHASE 3 COMPLETE: LUMAWEAR MODEL CANDIDATE TRAINED")
     print("=" * 65)
 
 

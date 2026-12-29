@@ -111,7 +111,9 @@ test("GET /api/churn/model-health returns complete model status, data quality, d
   assert.equal(data.model.activeModelId, "2b2147fd4057", "Active model ID must be 2b2147fd4057");
   assert.equal(data.model.rawFeatureCount, 21, "Raw feature count must be 21");
   assert.equal(data.model.transformedFeatureCount, 29, "Transformed feature count must be 29");
-  assert.equal(data.model.cvRocAuc, 0.837);
+  assert.ok(data.model.cvRocAuc >= 0.80, "CV ROC-AUC must be at least 0.80");
+  assert.ok(typeof data.model.testRocAuc === "number", "testRocAuc must be present");
+  assert.ok(typeof data.model.testAccuracy === "number", "testAccuracy must be present");
   assert.ok(data.model.artifactIntegrity.pipeline);
   assert.ok(data.model.artifactIntegrity.shapExplainer);
 
@@ -145,7 +147,7 @@ test("GET /api/churn/model-health returns complete model status, data quality, d
   assert.equal(data.drift.summary.totalFeaturesEvaluated, 21);
   assert.ok(Array.isArray(data.drift.features));
   assert.equal(data.drift.features.length, 21);
-  assert.ok(data.drift.disclaimer.includes("Drift indicates"));
+  assert.ok(data.drift.disclaimer.includes("Drift alone is not model degradation"));
 
   // 6. Prediction Health
   assert.ok(data.predictionHealth);

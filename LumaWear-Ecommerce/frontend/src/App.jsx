@@ -9,7 +9,9 @@ import OrderConfirmationPage from "./pages/OrderConfirmationPage";
 import SignInPage from "./pages/SignInPage";
 import SignUpPage from "./pages/SignUpPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+import ResetPasswordPage from "./pages/ResetPasswordPage";
 import AccountDashboardPage from "./pages/AccountDashboardPage";
+import UnsubscribePage from "./pages/UnsubscribePage";
 import NotFoundPage from "./pages/NotFoundPage";
 import AdminDashboardPage from "./pages/AdminDashboardPage";
 import ProtectedRoute from "./components/ProtectedRoute";
@@ -26,6 +28,8 @@ export default function App() {
         <Route path="/checkout" element={<CheckoutPage />} />
         <Route path="/order-confirmation" element={<OrderConfirmationPage />} />
         <Route path="/account" element={<ProtectedRoute><AccountDashboardPage /></ProtectedRoute>} />
+        <Route path="/unsubscribe" element={<UnsubscribePage />} />
+        <Route path="/preferences" element={<Navigate to="/unsubscribe" replace />} />
         <Route path="/admin" element={<ProtectedRoute adminOnly><AdminDashboardPage /></ProtectedRoute>} />
         <Route path="/men" element={<Navigate to="/shop?gender=Men" replace />} />
         <Route path="/women" element={<Navigate to="/shop?gender=Women" replace />} />
@@ -38,6 +42,7 @@ export default function App() {
       <Route path="/sign-in" element={<SignInPage />} />
       <Route path="/sign-up" element={<SignUpPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );

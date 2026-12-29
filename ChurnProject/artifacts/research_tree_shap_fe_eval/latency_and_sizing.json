@@ -1,0 +1,41 @@
+{
+  "Tuned XGBoost Cand-B (raw)": {
+    "predict_single_median_ms": 4.24,
+    "predict_single_p95_ms": 7.24,
+    "predict_batch100_median_ms": 4.32,
+    "predict_batch100_p95_ms": 4.63,
+    "shap_single_median_ms": 0.56,
+    "shap_single_p95_ms": 0.8,
+    "shap_batch100_median_ms": 3.28,
+    "shap_batch100_p95_ms": 3.58,
+    "pipeline_size_kb": 260.3,
+    "explainer_size_kb": 606.3,
+    "total_artifact_size_mb": 0.85
+  },
+  "Extra Trees (balanced, d=6) (raw)": {
+    "predict_single_median_ms": 41.31,
+    "predict_single_p95_ms": 68.99,
+    "predict_batch100_median_ms": 48.75,
+    "predict_batch100_p95_ms": 70.63,
+    "shap_single_median_ms": 0.82,
+    "shap_single_p95_ms": 0.98,
+    "shap_batch100_median_ms": 77.23,
+    "shap_batch100_p95_ms": 85.86,
+    "pipeline_size_kb": 1478.3,
+    "explainer_size_kb": 3687.1,
+    "total_artifact_size_mb": 5.04
+  },
+  "Random Forest (balanced, d=6) (raw)": {
+    "predict_single_median_ms": 47.74,
+    "predict_single_p95_ms": 69.83,
+    "predict_batch100_median_ms": 67.02,
+    "predict_batch100_p95_ms": 78.07,
+    "shap_single_median_ms": 0.9,
+    "shap_single_p95_ms": 1.01,
+    "shap_batch100_median_ms": 87.13,
+    "shap_batch100_p95_ms": 90.2,
+    "pipeline_size_kb": 1608.7,
+    "explainer_size_kb": 3882.1,
+    "total_artifact_size_mb": 5.36
+  }
+}

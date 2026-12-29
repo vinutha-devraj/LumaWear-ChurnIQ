@@ -39,9 +39,12 @@ export default function Customer360Modal({ userId, onClose, onOpenChurnModal, on
   if (!userId) return null;
 
   const formatCurrency = (val) => {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(
-      val || 0
-    );
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(Number(val) || 0);
   };
 
   const getRiskBadgeStyles = (tier) => {
@@ -406,7 +409,7 @@ export default function Customer360Modal({ userId, onClose, onOpenChurnModal, on
                         <tbody className="divide-y divide-stone-100">
                           {orders.map((o) => (
                             <tr key={o.orderId} className="hover:bg-stone-50">
-                              <td className="py-3 px-4 font-mono font-medium text-stone-900">{o.orderId}</td>
+                              <td className="py-3 px-4 font-mono font-medium text-stone-900">{o.orderNumber || o.orderId}</td>
                               <td className="py-3 px-4 text-stone-600">
                                 {o.createdAt ? new Date(o.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "N/A"}
                               </td>

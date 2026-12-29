@@ -1,0 +1,190 @@
+{
+  "dataset_name": "LumaWear E-Commerce",
+  "dataset_hash": "2b2147fd4057",
+  "model_version": "3.0.0-candidate-groupcv",
+  "evaluation_date": "2026-10-15T11:27:52Z",
+  "n_rows": 7912,
+  "n_features_raw": 21,
+  "n_features_post_ohe": 29,
+  "churn_rate": 30.62,
+  "best_model": "XGBoost Classifier + TreeSHAP",
+  "auc_cv": 0.8003,
+  "auc_cv_std": 0.0191,
+  "auc_cv_row": 0.8228,
+  "auc_cv_row_std": 0.0031,
+  "auc_cv_group": 0.8003,
+  "auc_cv_group_std": 0.0191,
+  "auc_train": 0.8652,
+  "auc_test": 0.7967,
+  "accuracy_test": 0.7907,
+  "precision_test": 0.6289,
+  "recall_test": 0.6751,
+  "f1_test": 0.6512,
+  "pr_auc_test": 0.6164,
+  "confusion_matrix_test": {
+    "tn": 981,
+    "fp": 190,
+    "fn": 155,
+    "tp": 322
+  },
+  "classification_threshold": 0.5,
+  "fit_scope": "dev",
+  "overfit_gap": 0.0649,
+  "xgb_params": {
+    "n_estimators": 220,
+    "max_depth": 3,
+    "learning_rate": 0.04,
+    "subsample": 0.85,
+    "colsample_bytree": 0.75,
+    "scale_pos_weight": 1.8,
+    "reg_alpha": 1.5,
+    "reg_lambda": 5.0,
+    "min_child_weight": 6,
+    "use_label_encoder": false,
+    "eval_metric": "logloss",
+    "random_state": 42,
+    "n_jobs": -1
+  },
+  "class_balance": "balanced",
+  "warnings": [],
+  "evaluation": {
+    "split_method": "StratifiedGroupKFold (disjoint customer holdout)",
+    "dev_rows": 6264,
+    "dev_customers": 870,
+    "test_rows": 1648,
+    "test_customers": 226,
+    "test_churn_rate": 28.94,
+    "dev_churn_rate": 31.07,
+    "held_out_roc_auc": 0.7967,
+    "held_out_pr_auc": 0.6164,
+    "held_out_accuracy": 0.7907,
+    "held_out_precision": 0.6289,
+    "held_out_recall": 0.6751,
+    "held_out_f1": 0.6512,
+    "confusion_matrix": {
+      "tn": 981,
+      "fp": 190,
+      "fn": 155,
+      "tp": 322
+    },
+    "classification_threshold": 0.5,
+    "optimal_f1_threshold_dev": 0.5,
+    "row_cv_roc_auc": "0.8228 +/- 0.0031",
+    "group_cv_roc_auc": "0.8003 +/- 0.0191",
+    "in_sample_train_roc_auc": 0.8652,
+    "overfitting_gap": 0.0649,
+    "threshold_analysis": [
+      {
+        "threshold": 0.35,
+        "accuracy": 0.7751,
+        "precision": 0.6163,
+        "recall": 0.7312,
+        "f1": 0.6689,
+        "confusion_matrix": {
+          "tn": 3432,
+          "fp": 886,
+          "fn": 523,
+          "tp": 1423
+        }
+      },
+      {
+        "threshold": 0.4,
+        "accuracy": 0.7939,
+        "precision": 0.6553,
+        "recall": 0.7102,
+        "f1": 0.6816,
+        "confusion_matrix": {
+          "tn": 3591,
+          "fp": 727,
+          "fn": 564,
+          "tp": 1382
+        }
+      },
+      {
+        "threshold": 0.45,
+        "accuracy": 0.8017,
+        "precision": 0.6751,
+        "recall": 0.6973,
+        "f1": 0.686,
+        "confusion_matrix": {
+          "tn": 3665,
+          "fp": 653,
+          "fn": 589,
+          "tp": 1357
+        }
+      },
+      {
+        "threshold": 0.48,
+        "accuracy": 0.804,
+        "precision": 0.683,
+        "recall": 0.6886,
+        "f1": 0.6858,
+        "confusion_matrix": {
+          "tn": 3696,
+          "fp": 622,
+          "fn": 606,
+          "tp": 1340
+        }
+      },
+      {
+        "threshold": 0.5,
+        "accuracy": 0.8064,
+        "precision": 0.6908,
+        "recall": 0.6819,
+        "f1": 0.6863,
+        "confusion_matrix": {
+          "tn": 3724,
+          "fp": 594,
+          "fn": 619,
+          "tp": 1327
+        }
+      },
+      {
+        "threshold": 0.52,
+        "accuracy": 0.8073,
+        "precision": 0.6958,
+        "recall": 0.6747,
+        "f1": 0.6851,
+        "confusion_matrix": {
+          "tn": 3744,
+          "fp": 574,
+          "fn": 633,
+          "tp": 1313
+        }
+      },
+      {
+        "threshold": 0.55,
+        "accuracy": 0.8075,
+        "precision": 0.7011,
+        "recall": 0.6629,
+        "f1": 0.6815,
+        "confusion_matrix": {
+          "tn": 3768,
+          "fp": 550,
+          "fn": 656,
+          "tp": 1290
+        }
+      },
+      {
+        "threshold": 0.6,
+        "accuracy": 0.808,
+        "precision": 0.7122,
+        "recall": 0.6408,
+        "f1": 0.6746,
+        "confusion_matrix": {
+          "tn": 3814,
+          "fp": 504,
+          "fn": 699,
+          "tp": 1247
+        }
+      }
+    ],
+    "baseline_comparison": {
+      "baseline_group_cv_roc_auc": 0.7979,
+      "candidate_group_cv_roc_auc": 0.8003,
+      "group_cv_improvement": 0.0024,
+      "baseline_held_out_roc_auc": 0.7955,
+      "candidate_held_out_roc_auc": 0.7967
+    }
+  }
+}

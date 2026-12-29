@@ -37,8 +37,8 @@
   ],
   "text_cols": [],
   "drop_cols": [
-    "as_of_date",
-    "user_id"
+    "user_id",
+    "as_of_date"
   ],
   "feature_cols": [
     "tenure_days",

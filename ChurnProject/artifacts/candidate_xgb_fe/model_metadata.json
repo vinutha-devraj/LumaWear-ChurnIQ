@@ -1,0 +1,95 @@
+{
+  "model_name": "candidate_xgb_fe",
+  "model_version": "3.1.0-candidate-fe-groupcv",
+  "model_architecture": "XGBoost Classifier (+8 Engineered Features) + TreeSHAP",
+  "training_date": "2026-10-15T13:07:21Z",
+  "dev_rows": 6264,
+  "dev_customers": 870,
+  "dev_churn_rate_pct": 31.07,
+  "n_features_raw": 29,
+  "n_features_post_ohe": 37,
+  "group_cv_roc_auc_mean": 0.8042,
+  "group_cv_roc_auc_std": 0.019,
+  "group_cv_pr_auc_mean": 0.6503,
+  "group_cv_f1_mean": 0.6806,
+  "group_cv_brier_mean": 0.1544,
+  "baseline_comparison_raw": {
+    "raw_group_cv_roc_auc": 0.8002,
+    "raw_group_cv_pr_auc": 0.6429,
+    "raw_group_cv_f1": 0.6769,
+    "delta_roc_auc": 0.004,
+    "delta_pr_auc": 0.0074
+  },
+  "confusion_matrix_oof": {
+    "tn": 3734,
+    "fp": 584,
+    "fn": 620,
+    "tp": 1326
+  },
+  "xgb_params": {
+    "n_estimators": 220,
+    "max_depth": 3,
+    "learning_rate": 0.04,
+    "subsample": 0.85,
+    "colsample_bytree": 0.75,
+    "scale_pos_weight": 1.8,
+    "reg_alpha": 1.5,
+    "reg_lambda": 5.0,
+    "min_child_weight": 6,
+    "random_state": 42,
+    "n_jobs": -1,
+    "eval_metric": "logloss"
+  },
+  "cv_folds": [
+    {
+      "fold": 1,
+      "roc_auc": 0.81157677008751,
+      "pr_auc": 0.6717929953348707,
+      "accuracy": 0.8202802967848309,
+      "precision": 0.710455764075067,
+      "recall": 0.7066666666666667,
+      "f1": 0.7085561497326203,
+      "brier": 0.14928629372754218
+    },
+    {
+      "fold": 2,
+      "roc_auc": 0.7775721222507855,
+      "pr_auc": 0.6007781984949065,
+      "accuracy": 0.7990690457719162,
+      "precision": 0.6692708333333334,
+      "recall": 0.6606683804627249,
+      "f1": 0.6649417852522639,
+      "brier": 0.16358887575854753
+    },
+    {
+      "fold": 3,
+      "roc_auc": 0.7908558185989171,
+      "pr_auc": 0.5534169681382134,
+      "accuracy": 0.8033333333333333,
+      "precision": 0.5734265734265734,
+      "recall": 0.5899280575539568,
+      "f1": 0.5815602836879432,
+      "brier": 0.15219618661422943
+    },
+    {
+      "fold": 4,
+      "roc_auc": 0.8334839260454768,
+      "pr_auc": 0.7347819213736664,
+      "accuracy": 0.8210970464135021,
+      "precision": 0.7702349869451697,
+      "recall": 0.7040572792362768,
+      "f1": 0.7356608478802993,
+      "brier": 0.1441656319847357
+    },
+    {
+      "fold": 5,
+      "roc_auc": 0.8074060376311775,
+      "pr_auc": 0.6905388213133564,
+      "accuracy": 0.7973856209150327,
+      "precision": 0.7128099173553719,
+      "recall": 0.711340206185567,
+      "f1": 0.7120743034055728,
+      "brier": 0.1629881482397041
+    }
+  ]
+}

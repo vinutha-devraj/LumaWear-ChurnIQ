@@ -6,28 +6,54 @@
  * Optimized for high inbox deliverability, spam filter compliance, and responsive HTML rendering.
  */
 
+import { generateUnsubscribeUrl } from "./unsubscribeToken.js";
+
+/**
+ * Sanitizes and normalizes category values.
+ * Ensures sensible fallbacks and capitalizes category names.
+ */
+export function sanitizeCategory(rawCategory) {
+  if (!rawCategory || typeof rawCategory !== "string") return "Apparel";
+  const clean = rawCategory
+    .replace(/^category[:_\s-]*/i, "")
+    .replace(/^shap[:_\s-]*/i, "")
+    .trim();
+  if (!clean || ["none", "nan", "null", "undefined", "unknown"].includes(clean.toLowerCase())) {
+    return "Apparel";
+  }
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
 /**
  * Resolves the public store URL consistently.
- * Prioritizes FRONTEND_URL or STORE_URL, replaces localhost with production fallback,
+ * Prioritizes production FRONTEND_URL or STORE_URL, rejects localhost / backend origins,
  * and ensures a complete https:// scheme without trailing slashes.
  */
 export function getPublicStoreUrl(overrideUrl) {
-  const candidate = (overrideUrl && typeof overrideUrl === "string" && overrideUrl.trim())
+  const productionStoreUrl = (
+    process.env.FRONTEND_URL ||
+    process.env.STORE_URL ||
+    "https://luma-wear-ecommerce-seven.vercel.app"
+  ).trim();
+
+  let candidate = (overrideUrl && typeof overrideUrl === "string" && overrideUrl.trim())
     ? overrideUrl.trim()
-    : (process.env.FRONTEND_URL || process.env.STORE_URL || process.env.CLIENT_ORIGIN || "https://luma-wear-ecommerce-seven.vercel.app");
+    : productionStoreUrl;
 
-  let url = String(candidate).trim();
-
-  // If candidate is a localhost or .local address, prefer production FRONTEND_URL or production fallback
-  if (url.includes("localhost") || url.includes(".local")) {
-    if (process.env.FRONTEND_URL && !process.env.FRONTEND_URL.includes("localhost") && !process.env.FRONTEND_URL.includes(".local")) {
-      url = process.env.FRONTEND_URL.trim();
-    } else {
-      url = "https://luma-wear-ecommerce-seven.vercel.app";
-    }
+  // Protect against localhost, internal LANs, backend URLs, or invalid origins leaking into customer emails
+  if (
+    candidate.includes("localhost") ||
+    candidate.includes("127.0.0.1") ||
+    candidate.includes(".local") ||
+    candidate.includes("onrender.com") ||
+    candidate.includes(":4000") ||
+    candidate.includes(":8000")
+  ) {
+    candidate = productionStoreUrl;
   }
 
   // Ensure valid scheme
+  let url = candidate;
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
     url = `https://${url}`;
   }
@@ -48,8 +74,12 @@ function renderEmailLayout({
   callToAction = null, // { text, url, note, noteBg, noteColor }
   footerNote = "You received this message because you are a valued customer of LumaWear.",
   storeUrl,
+  customer = null,
 }) {
   const safeStoreUrl = getPublicStoreUrl(storeUrl);
+  const unsubUrl = customer?.email
+    ? generateUnsubscribeUrl(safeStoreUrl, customer.email)
+    : `${safeStoreUrl}/unsubscribe`;
 
   let ctaHtml = "";
   if (callToAction) {
@@ -131,8 +161,9 @@ function renderEmailLayout({
       <td style="padding: 20px 32px 28px 32px; background-color: #fafaf9; border-top: 1px solid #f5f5f4; text-align: center;">
         <p style="margin: 0 0 8px 0; font-size: 12px; line-height: 1.5; color: #78716c;">${footerNote}</p>
         <p style="margin: 0; font-size: 11px; line-height: 1.5; color: #a8a29e;">
-          <a href="${safeStoreUrl}" target="_blank" rel="noopener noreferrer" style="color: #78716c; text-decoration: underline; margin-right: 12px;">Visit Store</a>
-          <a href="${safeStoreUrl}/account" target="_blank" rel="noopener noreferrer" style="color: #78716c; text-decoration: underline;">Notification Preferences</a>
+          <a href="${safeStoreUrl}" target="_blank" rel="noopener noreferrer" style="color: #78716c; text-decoration: underline; margin-right: 14px;">Visit Store</a>
+          <a href="${unsubUrl}" target="_blank" rel="noopener noreferrer" style="color: #78716c; text-decoration: underline; margin-right: 14px;">Notification Preferences</a>
+          <a href="${unsubUrl}" target="_blank" rel="noopener noreferrer" style="color: #78716c; text-decoration: underline;">Unsubscribe</a>
         </p>
       </td>
     </tr>
@@ -154,6 +185,9 @@ export const STRATEGY_EMAIL_TEMPLATES = {
     getTextBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const unsubUrl = customer?.email
+        ? generateUnsubscribeUrl(storeUrl, customer.email)
+        : `${storeUrl}/unsubscribe`;
       return `Hi ${firstName},
 
 We noticed you left some curated apparel pieces waiting in your cart.
@@ -166,7 +200,8 @@ Warm regards,
 The LumaWear Concierge Team
 
 ---
-Preferences: You can manage notification settings at ${storeUrl}/account`;
+Visit Store: ${storeUrl}
+Preferences & Unsubscribe: ${unsubUrl}`;
     },
     getHtmlBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
@@ -186,6 +221,7 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
         },
         footerNote: "You received this message because you have items waiting in your LumaWear cart.",
         storeUrl,
+        customer,
       });
     },
   },
@@ -202,6 +238,9 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
     getTextBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const unsubUrl = customer?.email
+        ? generateUnsubscribeUrl(storeUrl, customer.email)
+        : `${storeUrl}/unsubscribe`;
       return `Hi ${firstName},
 
 It's been a while since your last visit to LumaWear. We have just released our new seasonal collection featuring premium everyday essentials and updated silhouettes.
@@ -214,7 +253,8 @@ Best regards,
 The LumaWear Team
 
 ---
-Preferences: You can manage notification settings at ${storeUrl}/account`;
+Visit Store: ${storeUrl}
+Preferences & Unsubscribe: ${unsubUrl}`;
     },
     getHtmlBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
@@ -233,6 +273,7 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
         },
         footerNote: "LumaWear &bull; Minimalist Quality for Everyday Comfort",
         storeUrl,
+        customer,
       });
     },
   },
@@ -249,6 +290,9 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
     getTextBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const unsubUrl = customer?.email
+        ? generateUnsubscribeUrl(storeUrl, customer.email)
+        : `${storeUrl}/unsubscribe`;
       return `Hi ${firstName},
 
 Some of your saved wishlist favorites are currently in high demand.
@@ -259,7 +303,8 @@ Best regards,
 LumaWear Concierge
 
 ---
-Preferences: You can manage notification settings at ${storeUrl}/account`;
+Visit Store: ${storeUrl}
+Preferences & Unsubscribe: ${unsubUrl}`;
     },
     getHtmlBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
@@ -278,6 +323,7 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
         },
         footerNote: "LumaWear Wishlist Notifications &bull; High Demand Alert",
         storeUrl,
+        customer,
       });
     },
   },
@@ -294,6 +340,9 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
     getTextBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const unsubUrl = customer?.email
+        ? generateUnsubscribeUrl(storeUrl, customer.email)
+        : `${storeUrl}/unsubscribe`;
       return `Hi ${firstName},
 
 Based on your recent browsing, we curated our top-rated essentials you might love.
@@ -304,7 +353,8 @@ Best regards,
 LumaWear Styling
 
 ---
-Preferences: You can manage notification settings at ${storeUrl}/account`;
+Visit Store: ${storeUrl}
+Preferences & Unsubscribe: ${unsubUrl}`;
     },
     getHtmlBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
@@ -323,6 +373,7 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
         },
         footerNote: "LumaWear Personal Styling &bull; Thoughtfully Curated",
         storeUrl,
+        customer,
       });
     },
   },
@@ -339,6 +390,9 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
     getTextBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const unsubUrl = customer?.email
+        ? generateUnsubscribeUrl(storeUrl, customer.email)
+        : `${storeUrl}/unsubscribe`;
       return `Hi ${firstName},
 
 Welcome to LumaWear! We are delighted to have you with us.
@@ -351,7 +405,8 @@ Best regards,
 The LumaWear Founder Team
 
 ---
-Preferences: You can manage notification settings at ${storeUrl}/account`;
+Visit Store: ${storeUrl}
+Preferences & Unsubscribe: ${unsubUrl}`;
     },
     getHtmlBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
@@ -370,6 +425,7 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
         },
         footerNote: "LumaWear Onboarding Series &bull; Welcome to the Community",
         storeUrl,
+        customer,
       });
     },
   },
@@ -386,6 +442,9 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
     getTextBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const unsubUrl = customer?.email
+        ? generateUnsubscribeUrl(storeUrl, customer.email)
+        : `${storeUrl}/unsubscribe`;
       return `Hi ${firstName},
 
 As one of LumaWear's most valued VIP patrons, your experience is our utmost priority.
@@ -399,7 +458,8 @@ Warmest regards,
 Executive Concierge, LumaWear
 
 ---
-Preferences: You can manage notification settings at ${storeUrl}/account`;
+Visit Store: ${storeUrl}
+Preferences & Unsubscribe: ${unsubUrl}`;
     },
     getHtmlBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
@@ -421,6 +481,7 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
         },
         footerNote: "LumaWear VIP Patron Services &bull; Priority Executive Assistance",
         storeUrl,
+        customer,
       });
     },
   },
@@ -432,29 +493,35 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
     requiredCustomerFields: ["name", "email"],
     getSubject: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
-      const category = context.preferredCategory || "Apparel";
+      const category = sanitizeCategory(context.preferredCategory);
       return `New ${category} arrivals tailored to your style, ${firstName}`;
     },
     getTextBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
-      const category = context.preferredCategory || "Apparel";
+      const category = sanitizeCategory(context.preferredCategory);
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const unsubUrl = customer?.email
+        ? generateUnsubscribeUrl(storeUrl, customer.email)
+        : `${storeUrl}/unsubscribe`;
+      const categoryUrl = `${storeUrl}/shop?category=${encodeURIComponent(category)}`;
       return `Hi ${firstName},
 
 We noticed your preference for LumaWear ${category}. Our latest drop includes brand-new pieces and updated colorways in your favorite category.
 
-Shop the ${category} collection: ${storeUrl}/shop?category=${encodeURIComponent(category)}
+Shop the ${category} collection: ${categoryUrl}
 
 Best regards,
 The LumaWear Team
 
 ---
-Preferences: You can manage notification settings at ${storeUrl}/account`;
+Visit Store: ${storeUrl}
+Preferences & Unsubscribe: ${unsubUrl}`;
     },
     getHtmlBody: (customer, context = {}) => {
       const firstName = (customer.name || "Valued Customer").split(" ")[0];
-      const category = context.preferredCategory || "Apparel";
+      const category = sanitizeCategory(context.preferredCategory);
       const storeUrl = getPublicStoreUrl(context.storeUrl);
+      const categoryUrl = `${storeUrl}/shop?category=${encodeURIComponent(category)}`;
       return renderEmailLayout({
         title: `New ${category} Arrivals`,
         preheader: `Brand-new designs, breathable fabrics, and refined colorways in ${category}.`,
@@ -465,10 +532,11 @@ Preferences: You can manage notification settings at ${storeUrl}/account`;
         ],
         callToAction: {
           text: `Shop ${category} Collection`,
-          url: `${storeUrl}/shop?category=${encodeURIComponent(category)}`,
+          url: categoryUrl,
         },
         footerNote: "LumaWear Style Preferences &bull; Tailored Recommendations",
         storeUrl,
+        customer,
       });
     },
   },

@@ -4,9 +4,11 @@ backend/predictor.py
 Loads artifacts from the active model directory and runs predictions.
 Works with any model trained by backend/trainer.py — adaptive to both
 LumaWear and benchmark e-commerce datasets.
+Features transactional, thread-safe model bundling and atomic reference swaps.
 """
 
 import json
+import threading
 import numpy as np
 import pandas as pd
 import shap
@@ -14,49 +16,114 @@ import shap
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
-from utils.config import get_active_model_dir
+from utils.config import get_active_model_dir, ARTIFACTS_BASE, sanitize_model_id, set_active_model
+from utils.feature_engineering import compute_engineered_features_df
 from backend.trainer import load_artifacts
 from backend.recommender import generate_recommendations
 
 
-# ─── Global artifact cache ─────────────────────────────────────────────────────
+# ─── Model Bundle Abstraction ──────────────────────────────────────────────────
+
+class ModelBundle:
+    """
+    Immutable in-memory model bundle encapsulating a complete, validated model instance.
+    Guarantees in-flight requests always execute against a consistent set of artifacts.
+    """
+    def __init__(self, model_id: str, model_dir: Path, artifacts: dict):
+        self.model_id: str = str(model_id)
+        self.model_dir: Path = Path(model_dir)
+        self.artifacts: dict = artifacts
+        self.pipeline = artifacts["pipeline"]
+        self.explainer = artifacts.get("explainer")
+        self.feature_order: List[str] = artifacts.get("feature_order", [])
+        self.feature_importance: dict = artifacts.get("feature_importance", {})
+        self.schema: dict = artifacts.get("schema", {})
+        self.metadata: dict = artifacts.get("metadata", {})
+
+
+# ─── Global artifact bundle & Thread Safety ────────────────────────────────────
+_active_bundle: Optional[ModelBundle] = None
+_bundle_lock = threading.RLock()
+
+# Backward-compatible cache dictionaries for legacy references
 _cache: dict = {}
 _cache_model_dir: Optional[Path] = None
 
 
+def get_active_bundle() -> ModelBundle:
+    """
+    Retrieve the active ModelBundle under lock.
+    Lazily loads the active model if not already cached.
+    """
+    global _active_bundle, _cache, _cache_model_dir
+    with _bundle_lock:
+        active_dir = get_active_model_dir()
+        if _active_bundle is None or _active_bundle.model_dir != active_dir:
+            artifacts = load_artifacts(active_dir)
+            _active_bundle = ModelBundle(active_dir.name, active_dir, artifacts)
+            _cache = artifacts
+            _cache_model_dir = active_dir
+        return _active_bundle
+
+
 def _load_if_needed():
-    """Load artifacts from the active model dir, only if not already cached."""
-    global _cache, _cache_model_dir
-
-    active_dir = get_active_model_dir()
-    if _cache_model_dir == active_dir and _cache:
-        return  # already loaded and up to date
-
-    _cache = load_artifacts(active_dir)
-    _cache_model_dir = active_dir
+    """Backward-compatible loader."""
+    get_active_bundle()
 
 
 def reload_artifacts():
-    """Force reload artifacts — called after training or switching models."""
-    global _cache, _cache_model_dir
-    _cache = {}
-    _cache_model_dir = None
-    _load_if_needed()
+    """
+    Force reload artifacts from disk atomically without clearing cache beforehand.
+    In-flight requests continue reading previous bundle until new bundle is loaded.
+    """
+    global _active_bundle, _cache, _cache_model_dir
+    with _bundle_lock:
+        active_dir = get_active_model_dir()
+        new_artifacts = load_artifacts(active_dir)
+        new_bundle = ModelBundle(active_dir.name, active_dir, new_artifacts)
+        _active_bundle = new_bundle
+        _cache = new_artifacts
+        _cache_model_dir = active_dir
 
 
-def get_schema() -> dict:
-    _load_if_needed()
-    return _cache.get("schema", {})
+def get_schema(bundle: Optional[ModelBundle] = None) -> dict:
+    b = bundle or get_active_bundle()
+    return b.schema
 
 
-def get_feature_importance() -> dict:
-    _load_if_needed()
-    return _cache.get("feature_importance", {})
+def get_feature_importance(bundle: Optional[ModelBundle] = None) -> dict:
+    b = bundle or get_active_bundle()
+    return b.feature_importance
 
 
-def get_metadata() -> dict:
-    _load_if_needed()
-    return _cache.get("metadata", {})
+def get_metadata(bundle: Optional[ModelBundle] = None) -> dict:
+    b = bundle or get_active_bundle()
+    return b.metadata
+
+
+def _feature_columns(schema: dict) -> List[str]:
+    return schema["numeric_cols"] + schema["categorical_cols"]
+
+
+def _input_features(data, schema: dict) -> pd.DataFrame:
+    """Apply the model's declared feature contract before ordered inference."""
+    feature_cols = _feature_columns(schema)
+    if schema.get("engineered_features"):
+        data = compute_engineered_features_df(data)
+    data = data.copy()
+    for col in feature_cols:
+        if col not in data.columns:
+            data[col] = np.nan
+    return data[feature_cols]
+
+
+def _classification_threshold(bundle: ModelBundle) -> float:
+    threshold = bundle.metadata.get("classification_threshold", 0.5)
+    try:
+        threshold = float(threshold)
+    except (TypeError, ValueError):
+        return 0.5
+    return threshold if 0.0 < threshold < 1.0 else 0.5
 
 
 # ─── Risk & Timeline Helpers ───────────────────────────────────────────────────
@@ -96,29 +163,29 @@ def _churn_timeline(prob: float) -> str:
 
 # ─── Single prediction ─────────────────────────────────────────────────────────
 
-def predict_single(customer_data: dict) -> dict:
+def predict_single(customer_data: dict, bundle: Optional[ModelBundle] = None) -> dict:
     """
     Predict churn probability, risk level, timeline, SHAP features, and recommendations
     for a single customer.
 
     Args:
         customer_data: dict of {column_name: value} matching the trained schema
+        bundle: optional isolated ModelBundle (defaults to thread-safe active bundle)
 
     Returns:
         dict with complete PredictionResponse payload
     """
-    _load_if_needed()
+    active_bundle = bundle or get_active_bundle()
 
-    schema = _cache["schema"]
-    pipeline = _cache["pipeline"]
-    explainer = _cache["explainer"]
-    feature_order = _cache["feature_order"]
+    schema = active_bundle.schema
+    pipeline = active_bundle.pipeline
+    explainer = active_bundle.explainer
+    feature_order = active_bundle.feature_order
 
-    feature_cols = schema["numeric_cols"] + schema["categorical_cols"]
-
-    # Build a single-row dataframe with only feature columns
-    row = {col: customer_data.get(col, np.nan) for col in feature_cols}
-    df_input = pd.DataFrame([row])
+    source_cols = schema.get("raw_features_base", _feature_columns(schema))
+    row = {col: customer_data.get(col, np.nan) for col in source_cols}
+    df_input = _input_features(pd.DataFrame([row]), schema)
+    threshold = _classification_threshold(active_bundle)
 
     # Predict continuous probability
     prob = float(pipeline.predict_proba(df_input)[0, 1])
@@ -157,10 +224,11 @@ def predict_single(customer_data: dict) -> dict:
 
     return {
         "customer_input": customer_data,
-        "churn_prediction": 1 if prob >= 0.5 else 0,
-        "churn_label": "Will Churn" if prob >= 0.5 else "Will Not Churn",
+        "churn_prediction": 1 if prob >= threshold else 0,
+        "churn_label": "Will Churn" if prob >= threshold else "Will Not Churn",
         "churn_probability": prob_rounded,
         "churn_percentage": pct_rounded,
+        "classification_threshold": threshold,
         "risk_level": risk,
         "churn_timeline": timeline,
         "top_shap_features": shap_features,
@@ -170,12 +238,16 @@ def predict_single(customer_data: dict) -> dict:
 
 # ─── Feature-Dictionary Batch Prediction ───────────────────────────────────────
 
-def predict_batch_features(customer_records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def predict_batch_features(
+    customer_records: List[Dict[str, Any]],
+    bundle: Optional[ModelBundle] = None
+) -> List[Dict[str, Any]]:
     """
     Score a list of customer feature dictionaries in a single vectorized batch.
 
     Args:
         customer_records: list of dicts with customer features (and optional user_id/customer_id)
+        bundle: optional isolated ModelBundle (defaults to thread-safe active bundle)
 
     Returns:
         List of prediction dicts conforming to PredictionResponse schema.
@@ -183,14 +255,15 @@ def predict_batch_features(customer_records: List[Dict[str, Any]]) -> List[Dict[
     if not customer_records:
         return []
 
-    _load_if_needed()
+    active_bundle = bundle or get_active_bundle()
 
-    schema = _cache["schema"]
-    pipeline = _cache["pipeline"]
-    explainer = _cache["explainer"]
-    feature_order = _cache["feature_order"]
+    schema = active_bundle.schema
+    pipeline = active_bundle.pipeline
+    explainer = active_bundle.explainer
+    feature_order = active_bundle.feature_order
 
-    feature_cols = schema["numeric_cols"] + schema["categorical_cols"]
+    feature_cols = _feature_columns(schema)
+    source_cols = schema.get("raw_features_base", feature_cols)
 
     # Extract customer IDs and feature rows
     customer_ids = []
@@ -198,10 +271,11 @@ def predict_batch_features(customer_records: List[Dict[str, Any]]) -> List[Dict[
     for i, record in enumerate(customer_records):
         cid = record.get("user_id") or record.get("customer_id") or record.get("id") or str(i + 1)
         customer_ids.append(str(cid))
-        row = {col: record.get(col, np.nan) for col in feature_cols}
+        row = {col: record.get(col, np.nan) for col in source_cols}
         rows.append(row)
 
-    df_input = pd.DataFrame(rows, columns=feature_cols)
+    df_input = _input_features(pd.DataFrame(rows, columns=source_cols), schema)
+    threshold = _classification_threshold(active_bundle)
 
     # Vectorized continuous probability prediction
     probs = pipeline.predict_proba(df_input)[:, 1]
@@ -245,10 +319,11 @@ def predict_batch_features(customer_records: List[Dict[str, Any]]) -> List[Dict[
         results.append({
             "customer_id": cid,
             "customer_input": raw_record,
-            "churn_prediction": 1 if prob_float >= 0.5 else 0,
-            "churn_label": "Will Churn" if prob_float >= 0.5 else "Will Not Churn",
+            "churn_prediction": 1 if prob_float >= threshold else 0,
+            "churn_label": "Will Churn" if prob_float >= threshold else "Will Not Churn",
             "churn_probability": prob_rounded,
             "churn_percentage": pct_rounded,
+            "classification_threshold": threshold,
             "risk_level": risk,
             "churn_timeline": timeline,
             "top_shap_features": shap_feats,
@@ -261,7 +336,7 @@ def predict_batch_features(customer_records: List[Dict[str, Any]]) -> List[Dict[
 
 # ─── Batch prediction ──────────────────────────────────────────────────────────
 
-def predict_batch(df: pd.DataFrame) -> dict:
+def predict_batch(df: pd.DataFrame, bundle: Optional[ModelBundle] = None) -> dict:
     """
     Predict churn for all rows in a dataframe.
     Uses tiered SHAP: full SHAP for high-risk (prob >= 0.45),
@@ -269,21 +344,25 @@ def predict_batch(df: pd.DataFrame) -> dict:
 
     Returns the full analytics payload consumed by the frontend.
     """
-    _load_if_needed()
+    active_bundle = bundle or get_active_bundle()
 
-    schema = _cache["schema"]
-    pipeline = _cache["pipeline"]
-    explainer = _cache["explainer"]
-    feature_order = _cache["feature_order"]
-    global_fi = _cache["feature_importance"]
+    schema = active_bundle.schema
+    pipeline = active_bundle.pipeline
+    explainer = active_bundle.explainer
+    feature_order = active_bundle.feature_order
+    global_fi = active_bundle.feature_importance
 
-    feature_cols = schema["numeric_cols"] + schema["categorical_cols"]
+    feature_cols = _feature_columns(schema)
     target_col = schema.get("target_col", "Churn")
     id_col = _detect_id_col(df, schema)
 
     # Drop target if present in upload
     if target_col in df.columns:
         df = df.drop(columns=[target_col])
+
+    df = df.copy()
+    if schema.get("engineered_features"):
+        df = compute_engineered_features_df(df)
 
     # Assign customer IDs
     if id_col and id_col in df.columns:
@@ -292,14 +371,7 @@ def predict_batch(df: pd.DataFrame) -> dict:
         customer_ids = [str(i + 1) for i in range(len(df))]
 
     # Build feature matrix — only known feature columns
-    available_features = [c for c in feature_cols if c in df.columns]
-    X = df[available_features].copy()
-
-    # Add missing feature columns as NaN (pipeline imputer handles them)
-    for col in feature_cols:
-        if col not in X.columns:
-            X[col] = np.nan
-    X = X[feature_cols]  # enforce column order
+    X = _input_features(df, schema)
 
     # Predict all at once
     probs = pipeline.predict_proba(X)[:, 1]
@@ -344,6 +416,7 @@ def predict_batch(df: pd.DataFrame) -> dict:
         df=df,
         feature_cols=feature_cols,
         global_fi=global_fi,
+        classification_threshold=_classification_threshold(active_bundle),
     )
 
     return payload
@@ -401,10 +474,10 @@ def _tiered_shap(
 # ─── Analytics Payload ─────────────────────────────────────────────────────────
 
 def _build_analytics_payload(
-    customers, probs, schema, df, feature_cols, global_fi
+    customers, probs, schema, df, feature_cols, global_fi, classification_threshold=0.5
 ) -> dict:
     total = len(customers)
-    churn_count = sum(1 for c in customers if c["churn_probability"] >= 0.5)
+    churn_count = sum(1 for c in customers if c["churn_probability"] >= classification_threshold)
     very_high_risk = sum(1 for c in customers if c["risk_level"] == "Very High")
     high_risk = sum(1 for c in customers if c["risk_level"] == "High")
     medium_risk = sum(1 for c in customers if c["risk_level"] == "Medium")
@@ -517,3 +590,116 @@ def _safe_val(df: pd.DataFrame, i: int, col: str):
         return val
     except Exception:
         return None
+
+
+# ─── Model Validation & Transactional Switching ────────────────────────────────
+
+def validate_model_candidate(model_id: str) -> ModelBundle:
+    """
+    Validate that model_id exists, required artifacts are valid,
+    and the pipeline can execute predict_proba and SHAP without errors.
+    Returns the validated ModelBundle if successful; raises ValueError or FileNotFoundError if invalid.
+    """
+    clean_id = sanitize_model_id(model_id)
+    candidate_dir = ARTIFACTS_BASE / clean_id
+    if not candidate_dir.exists() or not candidate_dir.is_dir():
+        raise FileNotFoundError(f"Model directory '{clean_id}' not found in {ARTIFACTS_BASE}")
+
+    required_files = ["churn_pipeline.joblib", "feature_order.json", "schema.json", "model_metadata.json"]
+    for rf in required_files:
+        if not (candidate_dir / rf).exists():
+            raise FileNotFoundError(f"Missing required artifact '{rf}' in model '{clean_id}'")
+
+    # Load artifacts into isolated temporary structure
+    candidate_artifacts = load_artifacts(candidate_dir)
+    candidate_bundle = ModelBundle(clean_id, candidate_dir, candidate_artifacts)
+
+    # 1. Schema Validation
+    schema = candidate_bundle.schema
+    if not isinstance(schema.get("numeric_cols"), list) or len(schema["numeric_cols"]) == 0:
+        raise ValueError(f"Model '{clean_id}' has invalid or empty numeric_cols in schema.json")
+    if not isinstance(schema.get("categorical_cols"), list):
+        raise ValueError(f"Model '{clean_id}' has invalid categorical_cols in schema.json")
+    if not isinstance(candidate_bundle.feature_order, list) or len(candidate_bundle.feature_order) == 0:
+        raise ValueError(f"Model '{clean_id}' has invalid or empty feature_order.json")
+
+    # 2. Pipeline Execution Validation on Synthetic Vector
+    feature_cols = schema["numeric_cols"] + schema["categorical_cols"]
+    sample_row = {}
+    for col in schema["numeric_cols"]:
+        sample_row[col] = 0.0
+    for col in schema["categorical_cols"]:
+        sample_row[col] = None
+
+    test_df = pd.DataFrame([sample_row], columns=feature_cols)
+
+    try:
+        probas = candidate_bundle.pipeline.predict_proba(test_df)
+    except Exception as e:
+        raise ValueError(f"Pipeline predict_proba execution failed for model '{clean_id}': {e}")
+
+    if not isinstance(probas, np.ndarray) or probas.shape != (1, 2):
+        raise ValueError(f"predict_proba returned invalid shape {getattr(probas, 'shape', None)}, expected (1, 2)")
+
+    churn_prob = float(probas[0, 1])
+    if not np.isfinite(churn_prob) or not (0.0 <= churn_prob <= 1.0):
+        raise ValueError(f"predict_proba produced invalid probability: {churn_prob}")
+
+    # 3. SHAP Explainer Validation
+    if candidate_bundle.explainer is not None:
+        try:
+            X_t = candidate_bundle.pipeline.named_steps["preprocessor"].transform(test_df)
+            shap_vals = candidate_bundle.explainer.shap_values(X_t)
+            if isinstance(shap_vals, list):
+                shap_vals = shap_vals[1] if len(shap_vals) > 1 else shap_vals[0]
+            if len(np.shape(shap_vals)) > 2:
+                shap_vals = shap_vals[:, :, 1]
+            if not np.all(np.isfinite(shap_vals)):
+                raise ValueError("SHAP values contain non-finite numbers (NaN or Inf)")
+        except Exception as e:
+            adapter_path = candidate_dir / "shap_adapter.joblib"
+            if adapter_path.exists():
+                try:
+                    import joblib
+                    ad = joblib.load(adapter_path)
+                    ad.explain_row(X_t[0], top_n=3)
+                except Exception as ad_err:
+                    raise ValueError(f"TreeSHAP and adapter failed for model '{clean_id}': {ad_err}")
+            else:
+                raise ValueError(f"TreeSHAP explanation failed for model '{clean_id}': {e}")
+
+    return candidate_bundle
+
+
+def switch_model_transactional(model_id: str) -> dict:
+    """
+    Transactionally validate and switch active model.
+    Guarantees:
+    - Candidate is fully validated in an isolated bundle before any state changes.
+    - If validation fails, active_model.txt is untouched and active bundle remains unchanged.
+    - If validation succeeds, active_model.txt is atomically replaced on disk first,
+      then in-memory _active_bundle reference is swapped under lock.
+    """
+    # Step 1: Validate candidate in isolation (raises FileNotFoundError / ValueError on failure)
+    candidate_bundle = validate_model_candidate(model_id)
+
+    # Step 2: Acquire lock and perform atomic switch
+    global _active_bundle, _cache, _cache_model_dir
+    with _bundle_lock:
+        # Atomic file replacement on disk
+        set_active_model(candidate_bundle.model_id)
+        # Atomic in-memory reference swap
+        _active_bundle = candidate_bundle
+        _cache = candidate_bundle.artifacts
+        _cache_model_dir = candidate_bundle.model_dir
+
+    raw_features_count = len(candidate_bundle.schema.get("numeric_cols", [])) + len(candidate_bundle.schema.get("categorical_cols", []))
+    meta = candidate_bundle.metadata
+
+    return {
+        "status": "switched",
+        "active_model": candidate_bundle.model_id,
+        "model_version": meta.get("model_version", "unknown"),
+        "auc_cv": meta.get("auc_cv") or meta.get("group_cv_roc_auc_mean"),
+        "n_features_raw": meta.get("n_features_raw", raw_features_count),
+    }

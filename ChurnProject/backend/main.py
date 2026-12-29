@@ -23,26 +23,27 @@ import threading
 import pandas as pd
 from typing import Dict, Any, Union
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, Body
+from fastapi import FastAPI, UploadFile, File, HTTPException, Body, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pathlib import Path
 
 from utils.config import (
-    get_active_model_dir, set_active_model,
+    get_active_model_dir,
     list_available_models, ARTIFACTS_BASE
 )
 from utils.schema_inferrer import infer_schema, schema_matches_existing
 from backend.predictor import (
     predict_single, predict_batch, predict_batch_features, reload_artifacts,
-    get_metadata, get_feature_importance
+    get_metadata, get_feature_importance, switch_model_transactional, ModelBundle
 )
-from backend.trainer import train_model
+from backend.trainer import train_model, load_artifacts
 from backend.schemas import (
     LumaWearCustomerInput, CustomerInput, LiveCustomerRequest,
     PredictionResponse, BatchPredictionRequest, BatchPredictionResponse
 )
 from backend.feature_service import extract_live_customer_features
+from backend.security import require_admin_access
 
 
 # ─── App setup ─────────────────────────────────────────────────────────────────
@@ -97,13 +98,12 @@ def _run_training_job(job_id: str, df: pd.DataFrame, schema: dict, hash_dir: Pat
             progress_callback = progress_callback,
         )
 
-        # Switch active model and reload artifacts for scoring
-        set_active_model(schema["dataset_hash"])
-        reload_artifacts()
-
         _update_job(job_id, step="Scoring customers", pct=98, status="training")
 
-        payload = predict_batch(df)
+        # Score uploaded dataset with isolated bundle without altering active production model
+        trained_artifacts = load_artifacts(hash_dir)
+        job_bundle = ModelBundle(schema["dataset_hash"], hash_dir, trained_artifacts)
+        payload = predict_batch(df, bundle=job_bundle)
         payload["trained_on_upload"] = True
         payload["training_result"]   = {
             "auc_cv":           result["auc_cv"],
@@ -147,13 +147,26 @@ def model_list():
 
 
 @app.post("/model/switch/{model_id}")
-def model_switch(model_id: str):
-    model_dir = ARTIFACTS_BASE / model_id
-    if not model_dir.exists():
-        raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found.")
-    set_active_model(model_id)
-    reload_artifacts()
-    return {"status": "switched", "active_model": model_id}
+def model_switch(
+    model_id: str,
+    admin_claims: dict = Depends(require_admin_access)
+):
+    """
+    Secure, transactional model switching endpoint.
+    Requires an authenticated administrator.
+    Validates candidate artifacts in isolation before performing atomic reference swap.
+    """
+    try:
+        return switch_model_transactional(model_id)
+    except FileNotFoundError as fnf:
+        raise HTTPException(status_code=404, detail=str(fnf))
+    except ValueError as ve:
+        err_msg = str(ve)
+        if any(term in err_msg.lower() for term in ["traversal", "characters", "cannot be empty"]):
+            raise HTTPException(status_code=400, detail=err_msg)
+        raise HTTPException(status_code=422, detail=err_msg)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Model switch failed: {e}")
 
 
 # ─── Feature importance ────────────────────────────────────────────────────────
@@ -275,12 +288,12 @@ async def batch_analyze(file: UploadFile = File(...)):
             detail="Too few usable feature columns detected. Check your dataset."
         )
 
-    # ── Reuse existing model if same schema hash ───────────────────────────────
+    # ── Reuse existing model if same schema hash without altering active model ─
     hash_dir = ARTIFACTS_BASE / inferred["dataset_hash"]
     if hash_dir.exists() and (hash_dir / "churn_pipeline.joblib").exists():
-        set_active_model(inferred["dataset_hash"])
-        reload_artifacts()
-        payload = predict_batch(df)
+        reused_artifacts = load_artifacts(hash_dir)
+        reused_bundle = ModelBundle(inferred["dataset_hash"], hash_dir, reused_artifacts)
+        payload = predict_batch(df, bundle=reused_bundle)
         payload["trained_on_upload"] = False
         payload["reused_model"]      = True
         return JSONResponse(content=payload, status_code=200)

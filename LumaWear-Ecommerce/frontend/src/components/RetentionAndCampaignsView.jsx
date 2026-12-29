@@ -50,6 +50,8 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
   const [isAutoLogsOpen, setIsAutoLogsOpen] = useState(false);
   const [autoTriggering, setAutoTriggering] = useState(false);
   const [autoTriggerResult, setAutoTriggerResult] = useState(null);
+  const [demoTriggering, setDemoTriggering] = useState(false);
+  const [demoResult, setDemoResult] = useState(null);
 
   // Fetch retention action opportunities
   const fetchOpportunities = async () => {
@@ -157,6 +159,51 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
       }
     } catch (err) {
       alert("Failed to update automatic retention configuration: " + err.message);
+    }
+  };
+
+  const handleToggleAutoDryRun = async (currentDryRun) => {
+    const nextDryRun = !currentDryRun;
+    if (!nextDryRun && !window.confirm("Switch to LIVE SMTP Dispatch Mode? Automatic retention evaluations will dispatch REAL retention emails to eligible customers (>50% churn).")) {
+      return;
+    }
+    try {
+      const res = await api("/churn/automatic-retention/config", {
+        method: "PATCH",
+        body: JSON.stringify({ dryRun: nextDryRun }),
+      });
+      if (res?.success) {
+        fetchAutoRetentionStatus();
+      }
+    } catch (err) {
+      alert("Failed to update execution mode: " + err.message);
+    }
+  };
+
+  const handleTriggerDemoEvaluation = async () => {
+    const confirmed = window.confirm(
+      "Send a real demo retention email via SMTP?\n\n" +
+      "Demo mode will use a >50% churn customer prediction but deliver the email to the configured DEMO_RETENTION_EMAIL address. Production customer cooldowns and automatic-retention rules remain unchanged."
+    );
+    if (!confirmed) return;
+
+    setDemoTriggering(true);
+    setDemoResult(null);
+    try {
+      const res = await api("/churn/automatic-retention/demo", {
+        method: "POST",
+      });
+      if (res?.success && res.result) {
+        setDemoResult(res.result);
+        fetchAutoRetentionStatus();
+        fetchAutoRetentionLogs();
+      } else {
+        alert(res?.message || "Failed to execute demo automatic retention evaluation.");
+      }
+    } catch (err) {
+      alert("Demo Evaluation Error: " + err.message);
+    } finally {
+      setDemoTriggering(false);
     }
   };
 
@@ -436,23 +483,80 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {autoStatus?.config?.dryRun ? (
+              <button
+                type="button"
+                disabled={autoTriggering}
+                onClick={() => handleTriggerAutoEvaluation(true)}
+                className="px-3.5 py-2 bg-charcoal text-white rounded-xl text-xs font-bold hover:bg-stone-800 transition shadow-sm disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {autoTriggering ? (
+                  <>
+                    <span className="animate-spin text-xs">🌀</span>
+                    <span>Evaluating...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>⚡</span>
+                    <span>Run Dry-Run Evaluation</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={autoTriggering}
+                onClick={() => {
+                  if (window.confirm("Trigger LIVE Automatic Retention Run? This will send REAL retention emails via SMTP to all eligible customers with >50% churn risk.")) {
+                    handleTriggerAutoEvaluation(false);
+                  }
+                }}
+                className="px-3.5 py-2 bg-emerald-700 text-white rounded-xl text-xs font-bold hover:bg-emerald-800 transition shadow-sm disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {autoTriggering ? (
+                  <>
+                    <span className="animate-spin text-xs">🌀</span>
+                    <span>Dispatching...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>🚀</span>
+                    <span>Run Live Evaluation</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
-              disabled={autoTriggering}
-              onClick={() => handleTriggerAutoEvaluation(true)}
-              className="px-3.5 py-2 bg-charcoal text-white rounded-xl text-xs font-bold hover:bg-stone-800 transition shadow-sm disabled:opacity-50 flex items-center gap-1.5"
+              disabled={demoTriggering || autoTriggering}
+              onClick={handleTriggerDemoEvaluation}
+              className="px-3.5 py-2 bg-gradient-to-r from-purple-700 to-indigo-700 text-white rounded-xl text-xs font-bold hover:from-purple-800 hover:to-indigo-800 transition shadow-sm disabled:opacity-50 flex items-center gap-1.5"
             >
-              {autoTriggering ? (
+              {demoTriggering ? (
                 <>
                   <span className="animate-spin text-xs">🌀</span>
-                  <span>Evaluating...</span>
+                  <span>Sending Demo...</span>
                 </>
               ) : (
                 <>
-                  <span>⚡</span>
-                  <span>Run Dry-Run Evaluation</span>
+                  <span>🎬</span>
+                  <span>Send Demo Retention Email</span>
                 </>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleToggleAutoDryRun(autoStatus?.config?.dryRun)}
+              className={`px-3 py-2 rounded-xl text-xs font-bold border transition shadow-sm flex items-center gap-1.5 ${
+                autoStatus?.config?.dryRun
+                  ? "bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100"
+                  : "bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100"
+              }`}
+            >
+              <span>{autoStatus?.config?.dryRun ? "🚀" : "🛡️"}</span>
+              <span>{autoStatus?.config?.dryRun ? "Switch to Live Mode" : "Switch to Dry-Run"}</span>
             </button>
 
             <button
@@ -488,7 +592,7 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
           <div className="bg-white p-3 rounded-xl border border-sand/60">
             <div className="text-[10px] uppercase font-bold text-charcoal/60 tracking-wider">Churn Threshold</div>
             <div className="text-sm font-bold text-charcoal mt-0.5">
-              {((autoStatus?.config?.threshold ?? 0.70) * 100).toFixed(0)}%
+              {((autoStatus?.config?.threshold ?? 0.50) * 100).toFixed(0)}%
             </div>
             <div className="text-[10px] text-charcoal/50">High-risk trigger</div>
           </div>
@@ -509,13 +613,19 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
             <div className="text-[10px] text-charcoal/50">Rate limit window</div>
           </div>
 
-          <div className="bg-white p-3 rounded-xl border border-sand/60">
-            <div className="text-[10px] uppercase font-bold text-charcoal/60 tracking-wider">Execution Mode</div>
-            <div className="text-sm font-bold text-charcoal mt-0.5">
-              {autoStatus?.config?.dryRun ? "Dry-Run" : "Live SMTP"}
+          <div
+            onClick={() => handleToggleAutoDryRun(autoStatus?.config?.dryRun)}
+            className="bg-white p-3 rounded-xl border border-sand/60 cursor-pointer hover:border-charcoal/30 transition"
+          >
+            <div className="text-[10px] uppercase font-bold text-charcoal/60 tracking-wider flex items-center justify-between">
+              <span>Execution Mode</span>
+              <span className="text-[9px] text-blue-600 font-semibold underline">Toggle</span>
+            </div>
+            <div className="text-sm font-bold text-charcoal mt-0.5 flex items-center gap-1.5">
+              <span>{autoStatus?.config?.dryRun ? "🛡️ Dry-Run" : "🚀 Live SMTP"}</span>
             </div>
             <div className="text-[10px] text-charcoal/50">
-              {autoStatus?.config?.dryRun ? "Zero emails sent" : "Live inbox delivery"}
+              {autoStatus?.config?.dryRun ? "Zero emails sent (simulation)" : "Live inbox delivery via Gmail SMTP"}
             </div>
           </div>
 
@@ -531,6 +641,61 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
             </div>
           </div>
         </div>
+
+        {/* Demo Trigger Result Banner */}
+        {demoResult && (
+          <div className="p-4 bg-purple-50 border border-purple-200 rounded-xl text-xs space-y-2 text-purple-950 animate-fade-in shadow-sm">
+            <div className="flex items-center justify-between font-bold">
+              <span className="flex items-center gap-1.5 text-purple-900">
+                <span>🎬</span>
+                <span>Demo Retention Email Dispatched via Live SMTP</span>
+              </span>
+              <span className="text-[10px] bg-purple-200 text-purple-900 px-2 py-0.5 rounded-full font-mono">
+                {demoResult.timestamp ? new Date(demoResult.timestamp).toLocaleTimeString() : "Live"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center text-[11px]">
+              <div className="bg-white/90 p-2 rounded-lg border border-purple-200">
+                <span className="block text-stone-500 font-normal">Customer Risk</span>
+                <span className="font-bold text-rose-700 text-sm">
+                  {((demoResult.churnProbability || 0) * 100).toFixed(1)}%
+                </span>
+              </div>
+              <div className="bg-white/90 p-2 rounded-lg border border-purple-200">
+                <span className="block text-stone-500 font-normal">Threshold</span>
+                <span className="font-bold text-emerald-700 text-sm">&gt; 50%</span>
+              </div>
+              <div className="bg-white/90 p-2 rounded-lg border border-purple-200 col-span-2 sm:col-span-1">
+                <span className="block text-stone-500 font-normal">Strategy</span>
+                <span className="font-bold text-stone-900 text-xs truncate block" title={demoResult.strategyName || demoResult.strategy}>
+                  {demoResult.strategyName || demoResult.strategy}
+                </span>
+              </div>
+              <div className="bg-white/90 p-2 rounded-lg border border-purple-200 col-span-2 sm:col-span-1">
+                <span className="block text-stone-500 font-normal">Demo Recipient</span>
+                <span className="font-bold text-indigo-900 text-xs truncate block" title={demoResult.demoRecipient}>
+                  {demoResult.demoRecipient}
+                </span>
+              </div>
+              <div className="bg-white/90 p-2 rounded-lg border border-purple-200">
+                <span className="block text-stone-500 font-normal">SMTP Status</span>
+                <span className="font-bold text-emerald-800 text-xs">
+                  {demoResult.accepted?.length > 0 ? "Accepted (250 OK)" : "Delivered"}
+                </span>
+              </div>
+              <div className="bg-white/90 p-2 rounded-lg border border-purple-200">
+                <span className="block text-stone-500 font-normal">Mode</span>
+                <span className="font-bold text-purple-900 text-xs uppercase">Demo Live</span>
+              </div>
+            </div>
+            {demoResult.bypassedCooldown && (
+              <div className="text-[11px] text-purple-800/80 pt-1 flex items-center gap-1">
+                <span>ℹ️</span>
+                <span>Demo mode safely bypassed the customer's 7-day cooldown. Production cooldown history and database records were completely preserved.</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Trigger Result Banner */}
         {autoTriggerResult && (
@@ -1046,10 +1211,11 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
                           <button
                             type="button"
                             disabled={actionLoadingId === c.campaignId}
-                            onClick={() => handleStatusTransition(c.campaignId, "SENT")}
+                            onClick={() => setSelectedCampaignForEmailPreview(c)}
                             className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition shadow-sm disabled:opacity-50"
+                            title="Review and dispatch emails via SMTP"
                           >
-                            🚀 Send Campaign
+                            🚀 Review & Send
                           </button>
                           <button
                             type="button"
@@ -1114,9 +1280,13 @@ export default function RetentionAndCampaignsView({ onOpenChurnModal, onOpenCust
           isOpen={Boolean(selectedCampaignForEmailPreview)}
           campaign={selectedCampaignForEmailPreview}
           onClose={() => setSelectedCampaignForEmailPreview(null)}
-          onDispatched={() => {
+          onDispatched={(res) => {
             fetchCampaigns();
-            setSuccessMessage("Retention emails dispatched in dry-run mode. Campaign status updated.");
+            setSuccessMessage(
+              res?.mode === "live"
+                ? "Retention emails accepted by SMTP relay provider (smtp-accepted). Campaign status updated."
+                : "Retention emails dispatched in dry-run mode. Campaign status updated."
+            );
           }}
         />
       )}

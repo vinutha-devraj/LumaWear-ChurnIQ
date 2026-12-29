@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import dotenv from "dotenv";
 import {
   getStrategyEmailContent,
   getPublicStoreUrl,
   STRATEGY_EMAIL_TEMPLATES,
+  sanitizeCategory,
 } from "./src/churn/retentionEmailTemplates.js";
 import {
   getEmailConfigurationStatus,
@@ -32,6 +35,10 @@ const localhostFallback = getPublicStoreUrl("http://localhost:5173");
 console.log(`   - Localhost sanitized: ${localhostFallback}`);
 assert.equal(localhostFallback, "https://luma-wear-ecommerce-seven.vercel.app");
 
+const backendHostFallback = getPublicStoreUrl("https://lumawear-ecommerce-1.onrender.com");
+console.log(`   - Render backend sanitized: ${backendHostFallback}`);
+assert.equal(backendHostFallback, "https://luma-wear-ecommerce-seven.vercel.app");
+
 // 2. Verify all 7 strategy email templates
 console.log("\n2. Testing all 7 retention strategy email templates:");
 const mockCustomer = {
@@ -44,7 +51,7 @@ const mockCustomer = {
 const strategies = Object.keys(STRATEGY_EMAIL_TEMPLATES);
 for (const strategy of strategies) {
   const content = getStrategyEmailContent(strategy, mockCustomer, {
-    preferredCategory: "Activewear",
+    preferredCategory: "Jackets",
   });
 
   console.log(`\n   --- Strategy: ${strategy} (${content.strategyName}) ---`);
@@ -69,6 +76,13 @@ for (const strategy of strategies) {
   assert.ok(content.html.includes("https://luma-wear-ecommerce-seven.vercel.app"), `HTML must link to deployed store: ${strategy}`);
   assert.ok(content.text.includes("https://luma-wear-ecommerce-seven.vercel.app"), `Text must link to deployed store: ${strategy}`);
 
+  // Assert presence of public unsubscribe & preference links with cryptographic token
+  assert.ok(content.html.includes("/unsubscribe?email=shirishamp.05%40gmail.com"), `HTML must include /unsubscribe link: ${strategy}`);
+  assert.ok(content.html.includes("&amp;token=") || content.html.includes("&token="), `HTML unsubscribe link must include cryptographic token: ${strategy}`);
+  assert.ok(content.text.includes("/unsubscribe?email=shirishamp.05%40gmail.com&token="), `Text must include /unsubscribe link with token: ${strategy}`);
+  assert.ok(content.html.includes("Notification Preferences"), `HTML must include Notification Preferences text: ${strategy}`);
+  assert.ok(content.html.includes("Unsubscribe"), `HTML must include Unsubscribe text: ${strategy}`);
+
   // Specific check for inactivity_reengagement ("Explore What's New" button)
   if (strategy === "inactivity_reengagement") {
     assert.ok(content.html.includes("Explore What's New"), "Inactivity email must contain 'Explore What's New' button text");
@@ -78,8 +92,29 @@ for (const strategy of strategies) {
   }
 }
 
-// 3. Verify Email Preview Generation
-console.log("\n3. Testing generateCampaignEmailPreviews:");
+// 3. Specific check for category_promotion (Apparel and specific category)
+console.log("\n3. Testing category_promotion specifics:");
+const apparelContent = getStrategyEmailContent("category_promotion", mockCustomer, {
+  preferredCategory: "Apparel",
+});
+console.log(`   - Default / Apparel Subject: "${apparelContent.subject}"`);
+assert.equal(apparelContent.subject, "New Apparel arrivals tailored to your style, Shirisha");
+assert.ok(apparelContent.html.includes("Shop Apparel Collection"), "Must have button 'Shop Apparel Collection'");
+assert.ok(apparelContent.html.includes('href="https://luma-wear-ecommerce-seven.vercel.app/shop?category=Apparel"'), "Apparel URL must be https://luma-wear-ecommerce-seven.vercel.app/shop?category=Apparel");
+assert.ok(apparelContent.text.includes("https://luma-wear-ecommerce-seven.vercel.app/shop?category=Apparel"));
+console.log("   ✅ 'Shop Apparel Collection' button & URL verified successfully!");
+
+const jacketsContent = getStrategyEmailContent("category_promotion", mockCustomer, {
+  preferredCategory: "Jackets",
+});
+console.log(`   - Specific category Subject: "${jacketsContent.subject}"`);
+assert.equal(jacketsContent.subject, "New Jackets arrivals tailored to your style, Shirisha");
+assert.ok(jacketsContent.html.includes("Shop Jackets Collection"), "Must have button 'Shop Jackets Collection'");
+assert.ok(jacketsContent.html.includes('href="https://luma-wear-ecommerce-seven.vercel.app/shop?category=Jackets"'), "Jackets URL must be https://luma-wear-ecommerce-seven.vercel.app/shop?category=Jackets");
+console.log("   ✅ 'Shop Jackets Collection' button & URL verified successfully!");
+
+// 4. Verify Email Preview Generation
+console.log("\n4. Testing generateCampaignEmailPreviews:");
 const previewData = generateCampaignEmailPreviews(
   { campaignId: "TEST-CAMP", name: "Inactivity Campaign", campaignType: "inactivity_reengagement" },
   [mockCustomer]
@@ -91,8 +126,17 @@ assert.ok(recipient.textBody.includes("https://luma-wear-ecommerce-seven.vercel.
 console.log(`   ✅ Preview storeUrl: ${previewData.storeUrl}`);
 console.log(`   ✅ Recipient HTML CTA: contains "https://luma-wear-ecommerce-seven.vercel.app/shop"`);
 
-// 4. Verify SMTP configuration and connection
-console.log("\n4. Checking SMTP Configuration & Connectivity:");
+// 5. Verify Vercel SPA Fallback Distribution
+console.log("\n5. Checking Vercel SPA rewrites distribution in frontend/dist:");
+const distVercelPath = path.resolve("..", "frontend", "dist", "vercel.json");
+assert.ok(fs.existsSync(distVercelPath), "frontend/dist/vercel.json must exist after build");
+const distVercelConfig = JSON.parse(fs.readFileSync(distVercelPath, "utf-8"));
+assert.ok(Array.isArray(distVercelConfig.rewrites), "vercel.json must contain rewrites array");
+assert.equal(distVercelConfig.rewrites[0].destination, "/index.html");
+console.log("   ✅ frontend/dist/vercel.json verified with rewrite to /index.html");
+
+// 6. Verify SMTP configuration and connection
+console.log("\n6. Checking SMTP Configuration & Connectivity:");
 const emailConfig = getEmailConfigurationStatus();
 console.log(`   - Provider:       ${emailConfig.provider}`);
 console.log(`   - Mode:           ${emailConfig.mode}`);

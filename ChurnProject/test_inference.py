@@ -207,10 +207,11 @@ def test_8_fastapi_endpoints():
     assert "recommendations" in data
 
     # Test POST /predict/live-customer with real MongoDB customer ID
-    resp_live = client.post("/predict/live-customer", json={"user_id": "6a8704de95bfe658bec9dc05"})
+    test_user_id = "6a6745007061787550c36633"
+    resp_live = client.post("/predict/live-customer", json={"user_id": test_user_id})
     assert resp_live.status_code == 200, f"Expected 200 for live customer, got {resp_live.status_code}: {resp_live.text}"
     live_data = resp_live.json()
-    assert live_data["customer_id"] == "6a8704de95bfe658bec9dc05"
+    assert live_data["customer_id"] == test_user_id
     assert 0.0 <= live_data["churn_probability"] <= 1.0
 
     print("  [OK] FastAPI endpoints returned complete validated responses.")

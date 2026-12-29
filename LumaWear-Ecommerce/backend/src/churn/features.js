@@ -28,7 +28,12 @@ function toDate(value) {
 
 function toId(value) {
   if (value === null || value === undefined) return "";
-  return String(value);
+  if (typeof value === "object") {
+    if (value._id) return String(value._id).trim();
+    if (value.id) return String(value.id).trim();
+    if (value.userId) return String(value.userId).trim();
+  }
+  return String(value).trim();
 }
 
 function isAtOrBefore(date, asOfTime) {

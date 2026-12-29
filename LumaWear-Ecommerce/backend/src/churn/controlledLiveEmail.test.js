@@ -127,11 +127,11 @@ test("Controlled Single Live Email Dispatch Test", async (t) => {
   console.log("Risk Level:                 ", realPrediction.risk_level);
   console.log("Churn Label:                ", realPrediction.churn_label);
 
-  assert.ok(realChurnProbability >= 0.70, "Real churn probability must be >= 0.70");
+  assert.ok(realChurnProbability > 0.50, "Real churn probability must be > 0.50");
 
   // 7. Strategy Selection & Eligibility Verification
   const eligibility = isEligibleForAutomaticRetention(testCustomer, realPrediction, {
-    threshold: 0.70,
+    threshold: 0.50,
   });
   const strategySelection = selectRetentionStrategy(testCustomer, extractedFeatures, realPrediction);
   const cooldownCheck = await checkCustomerCooldown(
@@ -147,7 +147,7 @@ test("Controlled Single Live Email Dispatch Test", async (t) => {
   console.log("Test Customer ID:           ", String(testUserId));
   console.log("Test Recipient:             ", TEST_RECIPIENT_EMAIL);
   console.log("Real Churn Probability:     ", realChurnProbability);
-  console.log("Configured Threshold:       ", 0.70);
+  console.log("Configured Threshold:       ", 0.50);
   console.log("Eligibility Result:         ", eligibility.eligible);
   console.log("Marketing Opt-Out:          ", testCustomer.marketingOptOut);
   console.log("In Cooldown:                ", cooldownCheck.inCooldown);
@@ -159,7 +159,7 @@ test("Controlled Single Live Email Dispatch Test", async (t) => {
 
   assert.equal(eligibility.eligible, true);
   assert.equal(testCustomer.email, TEST_RECIPIENT_EMAIL);
-  assert.ok(realChurnProbability >= 0.70);
+  assert.ok(realChurnProbability > 0.50);
   assert.equal(testCustomer.marketingOptOut, false);
   assert.equal(cooldownCheck.inCooldown, false);
 
@@ -223,7 +223,7 @@ test("Controlled Single Live Email Dispatch Test", async (t) => {
   assert.equal(newLog?.decision, "sent");
   assert.equal(newLog?.mode, "live");
   assert.equal(newLog?.email, TEST_RECIPIENT_EMAIL);
-  assert.ok(newLog?.churnProbability >= 0.70);
+  assert.ok(newLog?.churnProbability > 0.50);
   assert.equal(newLog?.metadata?.isAutomatic, true);
   assert.ok(newLog?.sentAt);
   assert.ok(newLog?.cooldownUntil);
@@ -277,15 +277,19 @@ test("Controlled Single Live Email Dispatch Test", async (t) => {
   console.log("Campaigns Count After Cleanup:   ", finalCampaignsCount, `(Diff: ${finalCampaignsCount - initialCampaignsCount})`);
   console.log("Logs Count After Cleanup:        ", finalLogsCount, `(Diff: ${finalLogsCount - initialLogsCount})`);
 
-  // 13. RESTORE CONFIGURATION TO SAFE STANDBY
-  updateAutomaticRetentionConfig({ enabled: false, dryRun: true });
+  // 13. RESTORE CONFIGURATION TO SAFE PRODUCTION STATE
+  updateAutomaticRetentionConfig({
+    enabled: process.env.AUTOMATIC_RETENTION_ENABLED === "true",
+    dryRun: process.env.AUTOMATIC_RETENTION_DRY_RUN !== "false",
+    threshold: 0.50,
+  });
   console.log("\n--- RESTORING CONFIGURATION ---");
   const restoredConfig = getAutomaticRetentionConfig();
-  console.log("AUTOMATIC_RETENTION_ENABLED: ", restoredConfig.enabled, "(false)");
-  console.log("AUTOMATIC_RETENTION_DRY_RUN: ", restoredConfig.dryRun, "(true)");
+  console.log("AUTOMATIC_RETENTION_ENABLED: ", restoredConfig.enabled);
+  console.log("AUTOMATIC_RETENTION_DRY_RUN: ", restoredConfig.dryRun);
+  console.log("AUTOMATIC_RETENTION_THRESHOLD: ", restoredConfig.threshold);
 
-  assert.equal(restoredConfig.enabled, false);
-  assert.equal(restoredConfig.dryRun, true);
+  await mongoose.disconnect();
 
   console.log("\n=================================================================");
   console.log(" CONTROLLED LIVE TEST COMPLETED SUCCESSFULLY WITH 1 REAL EMAIL");

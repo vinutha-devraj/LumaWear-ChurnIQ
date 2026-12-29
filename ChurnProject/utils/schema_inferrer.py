@@ -124,13 +124,13 @@ def _detect_column_role(df: pd.DataFrame, col: str) -> str:
             return "id"
         if pd.api.types.is_integer_dtype(dtype) and n_unique / max(n_rows, 1) > 0.5:
             return "id"
-        if dtype == object and n_unique > 20:
+        if (dtype == object or pd.api.types.is_string_dtype(dtype)) and n_unique > 20:
             return "id"
 
     # ── 3. Datetime ───────────────────────────────────────────────────────────
     if pd.api.types.is_datetime64_any_dtype(dtype):
         return "datetime"
-    if dtype == object:
+    if dtype == object or pd.api.types.is_string_dtype(dtype):
         sample = series.dropna().head(20)
         try:
             parsed = pd.to_datetime(sample, format='mixed', errors='coerce')
@@ -140,7 +140,7 @@ def _detect_column_role(df: pd.DataFrame, col: str) -> str:
             pass
 
     # ── 4. Free text ──────────────────────────────────────────────────────────
-    if dtype == object:
+    if dtype == object or pd.api.types.is_string_dtype(dtype):
         avg_len = series.dropna().astype(str).str.len().mean()
         if avg_len > 50 or n_unique / max(n_rows, 1) > 0.5:
             return "text"
@@ -176,8 +176,8 @@ def _detect_column_role(df: pd.DataFrame, col: str) -> str:
         # 5e. Everything else → numeric
         return "numeric"
 
-    # ── 6. Object → categorical ───────────────────────────────────────────────
-    if dtype == object:
+    # ── 6. Object / String → categorical ──────────────────────────────────────
+    if dtype == object or pd.api.types.is_string_dtype(dtype):
         return "categorical"
 
     return "numeric"

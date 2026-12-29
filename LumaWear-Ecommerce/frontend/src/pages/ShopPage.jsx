@@ -7,6 +7,7 @@ import SkeletonCard from "../components/SkeletonCard";
 import { useStore } from "../context/StoreContext";
 
 const INITIAL_VISIBLE = 8;
+const APPAREL_CATEGORIES = new Set(["Shirts", "Trousers", "Jackets", "Dresses", "Denim"]);
 
 export default function ShopPage() {
   const { products } = useStore();
@@ -61,7 +62,18 @@ export default function ShopPage() {
         item.name.toLowerCase().includes(search) ||
         item.category.toLowerCase().includes(search) ||
         item.gender.toLowerCase().includes(search);
-      const categoryMatch = filters.categories.length === 0 || filters.categories.includes(item.category);
+      const categoryMatch =
+        filters.categories.length === 0 ||
+        filters.categories.some((cat) => {
+          const lower = String(cat).toLowerCase().trim();
+          if (lower === "apparel") {
+            return APPAREL_CATEGORIES.has(item.category);
+          }
+          if (lower === "all") {
+            return true;
+          }
+          return item.category.toLowerCase() === lower;
+        });
       const genderMatch = filters.genders.length === 0 || filters.genders.includes(item.gender);
       const sizeMatch = filters.sizes.length === 0 || item.sizes.some((size) => filters.sizes.includes(size));
       const colorMatch = filters.colors.length === 0 || item.colors.some((color) => filters.colors.includes(color));
@@ -104,7 +116,34 @@ export default function ShopPage() {
       <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
           <h1 className="text-3xl font-semibold">Shop</h1>
-          <p className="text-sm text-charcoal/70">{filtered.length} results</p>
+          <div className="flex flex-wrap items-center gap-2 mt-1">
+            <p className="text-sm text-charcoal/70">{filtered.length} results</p>
+            {filters.categories.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 ml-2">
+                {filters.categories.map((cat) => (
+                  <span
+                    key={cat}
+                    className="inline-flex items-center gap-1 rounded-full bg-sand/40 px-2.5 py-0.5 text-xs font-medium text-charcoal"
+                  >
+                    {cat.toLowerCase() === "apparel" ? "Apparel Collection" : cat}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFilters((prev) => ({
+                          ...prev,
+                          categories: prev.categories.filter((c) => c !== cat),
+                        }))
+                      }
+                      className="hover:text-charcoal/60 ml-0.5 font-bold"
+                      aria-label={`Remove ${cat} filter`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <form className="relative">

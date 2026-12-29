@@ -136,15 +136,15 @@ export default function EmailPreviewModal({
                 <span>{dispatchSuccess.mode === "live" ? "🚀" : "⚡"}</span>
                 <span>
                   {dispatchSuccess.mode === "live"
-                    ? "Email sent successfully."
+                    ? "Emails accepted by SMTP relay (smtp-accepted)."
                     : "Dry-run completed — no real email was sent."}
                 </span>
               </div>
               <p className={dispatchSuccess.mode === "live" ? "text-emerald-800" : "text-amber-800"}>
                 {dispatchSuccess.mode === "live"
-                  ? `Real email delivered via SMTP to ${
+                  ? `Retention email accepted by SMTP relay for ${
                       dispatchSuccess.results?.map((r) => r.email).filter(Boolean).join(", ") || "target customer"
-                    }. Outbound marketing telemetry recorded to MongoDB.`
+                    }. Relay status: ${dispatchSuccess.deliveryStatus || "smtp-accepted"}. Outbound marketing telemetry recorded to MongoDB.`
                   : `Dispatched ${dispatchSuccess.dispatchedCount} message(s) in simulated dry-run mode. Outbound marketing telemetry recorded to MongoDB.`}
               </p>
             </div>

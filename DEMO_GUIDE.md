@@ -60,3 +60,16 @@ npm run dev
 ### Step 4: Demonstrate On-Demand Search
 1. In the top-right search bar, type the MongoDB User ID or email of any customer and click **"🔍 Analyze Risk"**.
 2. The modal instantly retrieves and scores the requested customer.
+
+### Step 5: Demonstrate Automatic Retention & Live Demo Send
+1. In the Admin Dashboard, navigate to the **"Retention & Campaigns"** tab.
+2. Scroll to the **Automatic Retention Engine** control panel:
+   - **Churn Threshold**: Shows **`50%`** (strictly `> 50%` trigger).
+   - **Cooldown Guard**: **`7 Days`** duplicate protection.
+   - **Execution Mode**: Toggle between **`🛡️ Dry-Run`** (safe zero-email simulation) and **`🚀 Live SMTP`**.
+3. Click **"🎬 Send Demo Retention Email"**:
+   - Prompts confirmation.
+   - Evaluates real customers with `>50%` churn risk.
+   - Uses real strategy selection and Nodemailer SMTP delivery.
+   - Safely delivers the email to the configured `DEMO_RETENTION_EMAIL` inbox while preserving production customer cooldown history.
+   - Displays real-time delivery telemetry with churn risk %, threshold, strategy, and SMTP acceptance status.

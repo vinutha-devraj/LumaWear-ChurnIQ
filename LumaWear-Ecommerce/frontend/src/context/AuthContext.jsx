@@ -25,13 +25,21 @@ export function AuthProvider({ children }) {
     return account;
   };
   const fetchJson = async (path, options = {}, requestToken = token) => {
-    const response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}), ...options.headers },
-    });
-    const data = await readResponse(response);
-    return { response, data };
+    const method = options.method || "GET";
+    const targetUrl = `${API_BASE_URL}${path}`;
+    try {
+      const response = await fetch(targetUrl, {
+        ...options,
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}), ...options.headers },
+      });
+      const data = await readResponse(response);
+      return { response, data };
+    } catch (networkError) {
+      console.error(`[API Network/CORS Error] ${method} ${targetUrl} failed:`, networkError?.message || networkError);
+      console.error(`[API Diagnostic] Ensure backend is running at ${API_BASE_URL} and allows requests from ${typeof window !== "undefined" ? window.location?.origin : "current origin"}.`);
+      throw networkError;
+    }
   };
   const refreshSession = async () => {
     const { response, data } = await fetchJson("/auth/refresh", { method: "POST" }, undefined);
@@ -46,13 +54,13 @@ export function AuthProvider({ children }) {
         const nextToken = await refreshSession();
         const retried = await fetchJson(path, options, localStorage.getItem(TOKEN_KEY) || nextToken);
         if (retried.response.ok) return retried.data;
-        throw new Error(retried.data.message || "Something went wrong. Please try again.");
+        throw new Error(retried.data?.message || retried.data?.error || `HTTP ${retried.response.status}: Failed to process request.`);
       } catch (error) {
         clearAuth();
         throw new Error(error.message || "Your session expired. Please sign in again.");
       }
     }
-    throw new Error(data.message || "Something went wrong. Please try again.");
+    throw new Error(data?.message || data?.error || `HTTP ${response.status}: Failed to process request.`);
   };
   useEffect(() => {
     let active = true;
@@ -87,6 +95,21 @@ export function AuthProvider({ children }) {
     }
     clearAuth();
   };
+  const forgotPassword = async (email) => {
+    return await request("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }, undefined, false);
+  };
+  const resetPassword = async ({ token, password }) => {
+    return await request("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    }, undefined, false);
+  };
+  const verifyResetToken = async (resetToken) => {
+    return await request(`/auth/reset-password/verify?token=${encodeURIComponent(resetToken)}`, {}, undefined, false);
+  };
   const api = (path, options) => request(path, options, token);
   const logActivity = async (activity) => {
     if (!token || !user) return null;
@@ -104,6 +127,9 @@ export function AuthProvider({ children }) {
     signIn,
     signUp,
     signOut,
+    forgotPassword,
+    resetPassword,
+    verifyResetToken,
     api,
     logActivity,
   };

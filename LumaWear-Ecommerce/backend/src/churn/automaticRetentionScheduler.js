@@ -1,3 +1,4 @@
+import "dotenv/config";
 import { executeAutomaticRetentionBatch, getAutomaticRetentionConfig } from "./automaticRetentionService.js";
 
 let intervalHandle = null;

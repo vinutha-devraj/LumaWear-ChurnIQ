@@ -60,9 +60,22 @@ export default function AccountDashboardPage() {
         </article>
 
         <article className="rounded-xl2 border border-sand bg-white p-5 lg:col-span-2">
-          <h2 className="text-lg font-semibold">Your account is ready</h2>
-          <p className="mt-3 text-sm text-charcoal/70">
-            Your sign-in is stored securely by the server. Orders and saved addresses can be managed directly from your account.
+          <div className="flex flex-col justify-between sm:flex-row sm:items-center gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Notification Preferences</h2>
+              <p className="mt-1 text-sm text-charcoal/70">
+                Control your marketing subscriptions, seasonal style alerts, and concierge recommendations.
+              </p>
+            </div>
+            <Link
+              to={`/unsubscribe${user?.email ? `?email=${encodeURIComponent(user.email)}` : ""}`}
+              className="focus-ring inline-block rounded-full border border-sand px-4 py-2 text-xs font-semibold text-charcoal hover:bg-cream/50 transition whitespace-nowrap text-center"
+            >
+              Manage Preferences
+            </Link>
+          </div>
+          <p className="mt-4 text-xs text-charcoal/60 border-t border-sand/40 pt-3">
+            Transactional updates like receipts, order tracking, and security alerts will always be delivered to your registered email address.
           </p>
         </article>
       </div>

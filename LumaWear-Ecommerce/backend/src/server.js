@@ -1,14 +1,19 @@
+import "dotenv/config";
 import crypto from "crypto";
 import dns from "dns";
+import fs from "node:fs";
+import path from "node:path";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import dotenv from "dotenv";
 import express from "express";
 import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
+import { fileURLToPath } from "node:url";
 
 import { products as storefrontProducts } from "../../frontend/src/data/products.js";
 import { extractCustomerFeatures } from "./churn/features.js";
+import { populationStabilityIndex, populationStabilityStatus } from "./churn/populationStability.js";
 import { DEMO_CUSTOMERS, isDemoId, getDemoCustomer } from "./churn/demoData.js";
 import {
   auditCustomerEmails,
@@ -16,12 +21,21 @@ import {
   sendRetentionEmail,
   getEmailConfigurationStatus,
   verifySmtpConnection,
+  sendPasswordResetEmail,
+  validateCustomerEmail,
+  maskEmail,
 } from "./churn/emailService.js";
 import { getPublicStoreUrl } from "./churn/retentionEmailTemplates.js";
+import {
+  verifyUnsubscribeToken,
+  generateUnsubscribeToken,
+  validateProductionSecrets,
+} from "./churn/unsubscribeToken.js";
 import {
   getAutomaticRetentionConfig,
   updateAutomaticRetentionConfig,
   executeAutomaticRetentionBatch,
+  executeAutomaticRetentionDemo,
 } from "./churn/automaticRetentionService.js";
 import {
   initAutomaticRetentionScheduler,
@@ -30,7 +44,9 @@ import {
 
 dotenv.config();
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const PORT = Number(process.env.PORT || 4000);
+const HOST = process.env.HOST || "0.0.0.0";
 const MONGODB_URI = process.env.MONGODB_URI;
 if (!MONGODB_URI) {
   throw new Error("MONGODB_URI environment variable is required in backend/.env.");
@@ -45,14 +61,77 @@ const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "admin@lumawear.local").toLowerC
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMe123!";
 const app = express();
 
-const allowedOrigins = new Set(
-  [
-    process.env.CLIENT_ORIGIN || "http://localhost:5173",
-    process.env.CLIENT_ORIGIN_2 || "http://localhost:5174",
+function parseOriginList(...sources) {
+  const origins = new Set();
+  for (const source of sources) {
+    if (!source) continue;
+    const parts = String(source).split(",");
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed) origins.add(trimmed);
+    }
+  }
+  return origins;
+}
+
+function getTrustedFrontendOrigins() {
+  return parseOriginList(
+    process.env.CLIENT_ORIGIN,
+    process.env.CLIENT_ORIGIN_2,
+    process.env.ALLOWED_ORIGINS,
+    process.env.LAN_CLIENT_ORIGIN,
     process.env.FRONTEND_URL,
-    "https://luma-wear-ecommerce-seven.vercel.app",
-  ].map((origin) => (origin ? origin.trim() : "")).filter(Boolean)
-);
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5174",
+    "https://luma-wear-ecommerce-seven.vercel.app"
+  );
+}
+
+const configuredOrigins = getTrustedFrontendOrigins();
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true;
+  if (configuredOrigins.has(origin) || getTrustedFrontendOrigins().has(origin)) return true;
+
+  try {
+    const parsed = new URL(origin);
+    const hostname = parsed.hostname;
+    const protocol = parsed.protocol;
+
+    if (protocol !== "http:" && protocol !== "https:") {
+      return false;
+    }
+
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]") {
+      return true;
+    }
+
+    // RFC 1918 Private IPv4 address ranges on any port
+    // 192.168.0.0/16
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(hostname)) {
+      const parts = hostname.split(".").map(Number);
+      if (parts.every((p) => p >= 0 && p <= 255)) return true;
+    }
+
+    // 10.0.0.0/8
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) {
+      const parts = hostname.split(".").map(Number);
+      if (parts.every((p) => p >= 0 && p <= 255)) return true;
+    }
+
+    // 172.16.0.0/12 (172.16.x.x - 172.31.x.x)
+    if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(hostname)) {
+      const parts = hostname.split(".").map(Number);
+      if (parts.every((p) => p >= 0 && p <= 255)) return true;
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
 
 if (MONGODB_URI.startsWith("mongodb+srv://")) {
   const dnsServers = (process.env.DNS_SERVERS || "1.1.1.1,8.8.8.8")
@@ -67,16 +146,17 @@ if (MONGODB_URI.startsWith("mongodb+srv://")) {
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) {
+      if (isAllowedOrigin(origin)) {
         return callback(null, true);
       }
+      console.warn(`[CORS] Blocked request from origin: ${origin}`);
       return callback(new Error(`Origin ${origin} is not allowed by CORS`));
     },
     credentials: true,
   })
 );
 app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 app.use(cookieParser());
 
 mongoose.set("strictQuery", true);
@@ -90,6 +170,8 @@ const userSchema = new mongoose.Schema(
     role: { type: String, enum: ["customer", "admin"], default: "customer" },
     lastLoginAt: { type: Date, default: null },
     marketingOptOut: { type: Boolean, default: false },
+    resetPasswordToken: { type: String, default: null, index: true },
+    resetPasswordExpires: { type: Date, default: null },
   },
   { timestamps: true }
 );
@@ -204,6 +286,9 @@ const campaignSchema = new mongoose.Schema(
           churnProbability: { type: Number, default: 0 },
           riskLevel: { type: String, default: "Medium" },
           topDriver: { type: String, default: "" },
+          deliveryStatus: { type: String, default: "pending" },
+          dispatchedAt: { type: Date, default: null },
+          providerMessageId: { type: String, default: null },
         },
       ],
       default: [],
@@ -252,7 +337,7 @@ const automaticRetentionLogSchema = new mongoose.Schema(
     triggerReason: { type: String, required: true },
     churnProbability: { type: Number, required: true },
     riskTier: { type: String, required: true },
-    decision: { type: String, enum: ["eligible", "sent", "skipped", "failed"], required: true, index: true },
+    decision: { type: String, enum: ["eligible", "sent", "skipped", "failed", "demo_sent", "dry-run"], required: true, index: true },
     skipReason: { type: String, default: null },
     featureSnapshot: { type: mongoose.Schema.Types.Mixed, default: {} },
     sentAt: { type: Date, default: null, index: true },
@@ -281,6 +366,77 @@ const passwordMatches = (password, user) => {
 };
 
 const hashTokenId = (tokenId) => crypto.createHash("sha256").update(tokenId).digest("hex");
+const hashResetToken = (token) => crypto.createHash("sha256").update(String(token)).digest("hex");
+
+function resolveClientOrigin(req) {
+  const isProduction = process.env.NODE_ENV === "production";
+
+  // In production, strictly enforce the configured production frontend URL
+  if (isProduction) {
+    const prodUrl = process.env.FRONTEND_URL || "https://luma-wear-ecommerce-seven.vercel.app";
+    return String(prodUrl).trim().replace(/\/+$/, "");
+  }
+
+  // Explicit trusted allowlist for local / development
+  const trustedOrigins = getTrustedFrontendOrigins();
+
+  const normalizeOrigin = (urlStr) => {
+    if (!urlStr) return null;
+    try {
+      const parsed = new URL(urlStr);
+      return `${parsed.protocol}//${parsed.host}`;
+    } catch {
+      return null;
+    }
+  };
+
+  // 1. Check incoming Origin header against explicit trusted allowlist only
+  const originHeader = req?.headers?.origin;
+  if (originHeader) {
+    const normalized = normalizeOrigin(originHeader);
+    if (normalized && trustedOrigins.has(normalized)) {
+      return normalized;
+    }
+  }
+
+  // 2. Check incoming Referer header against explicit trusted allowlist only
+  const refererHeader = req?.headers?.referer;
+  if (refererHeader) {
+    const normalized = normalizeOrigin(refererHeader);
+    if (normalized && trustedOrigins.has(normalized)) {
+      return normalized;
+    }
+  }
+
+  // 3. Match Host header against configured trusted origins (e.g. when called via CLI / curl / no origin header)
+  const hostHeader = req?.headers?.host;
+  if (hostHeader) {
+    const incomingHostname = hostHeader.split(":")[0];
+    for (const trusted of trustedOrigins) {
+      try {
+        const parsed = new URL(trusted);
+        if (parsed.hostname === incomingHostname) {
+          return trusted;
+        }
+      } catch {
+        // ignore malformed URLs
+      }
+    }
+  }
+
+  // 4. In development, if a LAN origin is explicitly configured, prefer it if request target was LAN or fallback
+  const lanOrigin = process.env.LAN_CLIENT_ORIGIN || process.env.CLIENT_ORIGIN_2;
+  if (lanOrigin && hostHeader && !hostHeader.includes("localhost") && !hostHeader.includes("127.0.0.1")) {
+    const normalizedLan = normalizeOrigin(lanOrigin);
+    if (normalizedLan && trustedOrigins.has(normalizedLan)) {
+      return normalizedLan;
+    }
+  }
+
+  // 5. Default fallback to configured CLIENT_ORIGIN or localhost:5173
+  const fallback = process.env.CLIENT_ORIGIN || "http://localhost:5173";
+  return String(fallback).trim().replace(/\/+$/, "");
+}
 
 const cleanUser = (user) => ({
   id: user._id.toString(),
@@ -362,12 +518,24 @@ export function buildOrderFromCartItems(userId, rawItems, productCatalog = store
   };
 }
 
+export function normalizeCustomerId(userId) {
+  if (!userId) return "";
+  if (typeof userId === "string") return userId.trim();
+  if (typeof userId === "object") {
+    if (userId._id) return String(userId._id).trim();
+    if (userId.id) return String(userId.id).trim();
+    if (userId.userId) return String(userId.userId).trim();
+    return String(userId).trim();
+  }
+  return String(userId).trim();
+}
+
 export function serializeOrder(order) {
   if (!order) return null;
 
   return {
     id: order._id?.toString?.() || order.id,
-    userId: order.userId?.toString?.() || order.userId,
+    userId: normalizeCustomerId(order.userId),
     orderNumber: order.orderNumber,
     status: order.status,
     subtotal: Number(order.subtotal || 0),
@@ -566,6 +734,16 @@ function captureActivityPayload(req) {
 }
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "lumawear-backend", environment: process.env.NODE_ENV || "development" }));
+app.get("/api/debug/build-info", (_req, res) => res.json({
+  project: "LumaWear",
+  serverFile: import.meta.url,
+  environment: process.env.NODE_ENV || "development",
+  database: mongoose.connection?.name || "lumawear",
+  dbHost: mongoose.connection?.host || "atlas",
+  ordersCollection: Order.collection?.name || "orders",
+  timestamp: new Date().toISOString(),
+  processPid: process.pid,
+}));
 app.get("/api/config", (_req, res) => res.json({ storeName: "LumaWear", currency: "USD", shippingThreshold: 75 }));
 
 app.post("/api/orders", optionalAuthenticate, async (req, res) => {
@@ -713,6 +891,217 @@ app.post("/api/auth/logout", async (req, res) => {
 app.get("/api/auth/me", authenticate, async (req, res) => {
   res.json({ user: cleanUser(req.user) });
 });
+app.post("/api/auth/forgot-password", async (req, res) => {
+  const rawEmail = req.body?.email;
+  const emailValidation = validateCustomerEmail(rawEmail);
+  if (!emailValidation.valid) {
+    return res.status(400).json({ message: "Please provide a valid email address." });
+  }
+
+  const normalizedEmail = String(rawEmail).trim().toLowerCase();
+  const genericSuccessMessage = "If an account with that email exists, password reset instructions have been sent.";
+
+  try {
+    const user = await User.findOne({ email: normalizedEmail });
+    if (!user) {
+      console.log(`[AUTH] Password reset requested for non-existent account: ${normalizedEmail}`);
+      return res.json({ message: genericSuccessMessage });
+    }
+
+    // Generate secure random 32-byte token (64 hex characters)
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const hashedToken = hashResetToken(rawToken);
+
+    // Token expires in 1 hour (60 minutes)
+    user.resetPasswordToken = hashedToken;
+    user.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000);
+    await user.save();
+
+    const clientOrigin = resolveClientOrigin(req);
+    const resetUrl = `${clientOrigin}/reset-password?token=${rawToken}`;
+
+    const sendResult = await sendPasswordResetEmail({
+      to: user.email,
+      recipientName: user.name || "Customer",
+      resetUrl,
+      expiresInMinutes: 60,
+    });
+
+    if (!sendResult.success && sendResult.mode === "live") {
+      console.error(`[AUTH] Failed to send password reset email to ${normalizedEmail}: ${sendResult.error}`);
+      return res.status(503).json({
+        message: "Email delivery service is temporarily unavailable. Please try again later.",
+      });
+    }
+
+    void Activity.create({
+      userId: user._id,
+      type: "auth_forgot_password_requested",
+      route: req.originalUrl,
+      metadata: { provider: sendResult.provider, mode: sendResult.mode },
+      userAgent: req.headers["user-agent"] || "",
+      ipAddress: req.ip || "",
+    });
+
+    return res.json({ message: genericSuccessMessage });
+  } catch (error) {
+    console.error("[AUTH] Unexpected error in forgot-password:", error.message);
+    return res.status(500).json({ message: "An unexpected error occurred. Please try again." });
+  }
+});
+app.get("/api/auth/reset-password/verify", async (req, res) => {
+  const token = String(req.query?.token || "").trim();
+  if (!token) {
+    return res.status(400).json({ valid: false, message: "A reset token is required." });
+  }
+
+  try {
+    const hashedToken = hashResetToken(token);
+    const user = await User.findOne({
+      resetPasswordToken: hashedToken,
+      resetPasswordExpires: { $gt: new Date() },
+    });
+
+    if (!user) {
+      return res.status(400).json({ valid: false, message: "Password reset link is invalid or has expired." });
+    }
+
+    return res.json({ valid: true, email: user.email });
+  } catch (error) {
+    console.error("[AUTH] Unexpected error in verify reset token:", error.message);
+    return res.status(500).json({ valid: false, message: "Unable to verify reset token." });
+  }
+});
+app.post("/api/auth/reset-password", async (req, res) => {
+  const token = String(req.body?.token || "").trim();
+  const password = String(req.body?.password || "");
+
+  if (!token) {
+    return res.status(400).json({ message: "Reset token is required." });
+  }
+  if (!password || password.length < 8) {
+    return res.status(400).json({ message: "Password must be at least 8 characters long." });
+  }
+
+  try {
+    const hashedToken = hashResetToken(token);
+    const user = await User.findOne({
+      resetPasswordToken: hashedToken,
+      resetPasswordExpires: { $gt: new Date() },
+    });
+
+    if (!user) {
+      return res.status(400).json({
+        message: "Password reset link is invalid, expired, or has already been used.",
+      });
+    }
+
+    const { salt, passwordHash } = hashPassword(password);
+    user.salt = salt;
+    user.passwordHash = passwordHash;
+    user.resetPasswordToken = null;
+    user.resetPasswordExpires = null;
+    await user.save();
+
+    // Revoke all existing refresh token sessions for security
+    await RefreshToken.updateMany(
+      { userId: user._id, revokedAt: null },
+      { $set: { revokedAt: new Date() } }
+    );
+
+    void Activity.create({
+      userId: user._id,
+      type: "auth_password_reset_success",
+      route: req.originalUrl,
+      metadata: {},
+      userAgent: req.headers["user-agent"] || "",
+      ipAddress: req.ip || "",
+    });
+
+    return res.json({
+      message: "Your password has been reset successfully. You can now sign in with your new password.",
+    });
+  } catch (error) {
+    console.error("[AUTH] Unexpected error in reset-password:", error.message);
+    return res.status(500).json({ message: "An unexpected error occurred. Please try again." });
+  }
+});
+app.post(["/api/auth/unsubscribe", "/api/churn/unsubscribe", "/api/auth/unsubscribe/one-click"], optionalAuthenticate, async (req, res) => {
+  const rawToken = req.body?.token || req.query?.token;
+  const requestedEmail = req.body?.email || req.query?.email;
+
+  let targetEmail = null;
+
+  if (rawToken && typeof rawToken === "string" && rawToken.trim()) {
+    const tokenVerification = verifyUnsubscribeToken(rawToken);
+    if (!tokenVerification.valid) {
+      const isExpired = tokenVerification.reason === "expired_token";
+      return res.status(400).json({
+        success: false,
+        reason: tokenVerification.reason,
+        message: isExpired
+          ? "Your unsubscribe link has expired. Please request a new link or sign in to update preferences."
+          : "Invalid or malformed unsubscribe token.",
+      });
+    }
+
+    // Security check: If client also sent an email address (e.g. from the form),
+    // strictly verify it matches the cryptographically signed email inside the token.
+    if (requestedEmail) {
+      const normalizedRequested = String(requestedEmail).trim().toLowerCase();
+      if (normalizedRequested !== tokenVerification.email) {
+        return res.status(403).json({
+          success: false,
+          reason: "email_mismatch",
+          message: "The provided unsubscribe token does not match the requested email address.",
+        });
+      }
+    }
+
+    targetEmail = tokenVerification.email;
+  } else {
+    // Check if user is authenticated via session/cookie
+    const sessionUser = req.user;
+    if (sessionUser?.email) {
+      targetEmail = String(sessionUser.email).trim().toLowerCase();
+    } else {
+      return res.status(400).json({
+        success: false,
+        reason: "missing_token",
+        message: "An unsubscribe token is required to update notification preferences.",
+      });
+    }
+  }
+
+  try {
+    const user = await User.findOne({ email: targetEmail });
+    if (user) {
+      // Safe and idempotent: can be called multiple times without breaking state
+      user.marketingOptOut = true;
+      user.isOptedOut = true;
+      await user.save();
+
+      // Log activity without logging the raw token or sensitive query parameters
+      void Activity.create({
+        userId: user._id,
+        type: "marketing_opt_out",
+        route: "/api/auth/unsubscribe",
+        metadata: { email: targetEmail, source: rawToken ? "unsubscribe_token" : "account_session" },
+        userAgent: req.headers["user-agent"] || "",
+        ipAddress: req.ip || "",
+      });
+    }
+
+    return res.json({
+      success: true,
+      email: targetEmail,
+      message: "You have been successfully unsubscribed from marketing communications.",
+    });
+  } catch (error) {
+    console.error("[AUTH] Unexpected error in unsubscribe:", error.message);
+    return res.status(500).json({ success: false, message: "Unable to update email preferences." });
+  }
+});
 app.post("/api/activity", authenticate, async (req, res) => {
   const payload = captureActivityPayload(req);
   if (!payload.type) return res.status(400).json({ message: "Activity type is required." });
@@ -806,8 +1195,8 @@ app.get("/api/churn/customer-features/:userId", async (req, res) => {
     }
 
     const [activities, orders] = await Promise.all([
-      Activity.find({ userId: user._id }).lean(),
-      Order.find({ userId: user._id }).lean(),
+      Activity.find({ $or: [{ userId: user._id }, { userId: user._id.toString() }] }).lean(),
+      Order.find({ $or: [{ userId: user._id }, { userId: user._id.toString() }] }).lean(),
     ]);
 
     const features = extractCustomerFeatures({
@@ -872,6 +1261,7 @@ app.get("/api/churn/portfolio-summary", authenticate, requireAdmin, async (req, 
     let customerFeaturesList = [];
     const failures = [];
     const userMetadataMap = new Map();
+    const featuresMap = new Map();
     const asOfDate = new Date();
     let totalCustomers = 0;
 
@@ -893,6 +1283,7 @@ app.get("/api/churn/portfolio-summary", authenticate, requireAdmin, async (req, 
             days_ago: demoCust.days_since_last_activity,
           },
         });
+        featuresMap.set(uid, demoCust);
         customerFeaturesList.push(demoCust);
       }
     } else {
@@ -962,7 +1353,6 @@ app.get("/api/churn/portfolio-summary", authenticate, requireAdmin, async (req, 
       }
 
       // 4. Extract 21 LumaWear-native features for each customer
-      const featuresMap = new Map();
       for (const user of users) {
         const uid = String(user._id);
         const userActivities = activitiesByUser.get(uid) || [];
@@ -1073,7 +1463,7 @@ app.get("/api/churn/portfolio-summary", authenticate, requireAdmin, async (req, 
     for (const pred of predictions) {
       const uid = String(pred.customer_id);
       const userMeta = userMetadataMap.get(uid) || { user_id: uid, name: `Customer ${uid}`, email: "" };
-      const custFeatures = (typeof featuresMap !== "undefined" && featuresMap.get(uid)) || {};
+      const custFeatures = featuresMap.get(uid) || {};
       const prob = Number(pred.churn_probability) || 0;
       sumProb += prob;
 
@@ -1733,6 +2123,15 @@ app.patch("/api/churn/campaigns/:campaignId/status", authenticate, requireAdmin,
       });
     }
 
+    // Safety guard: prevent marking a PLANNED campaign as SENT directly without dispatching emails
+    if (currentStatus === "PLANNED" && targetStatus === "SENT" && !req.body?.allowSimulation) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Cannot mark a PLANNED campaign as SENT directly without dispatching emails. Use the Email Preview modal to dispatch emails, or specify allowSimulation: true to force simulation.",
+      });
+    }
+
     campaign.status = targetStatus;
     await campaign.save();
 
@@ -1837,12 +2236,30 @@ app.post(
   async (req, res) => {
     try {
       const { campaignId } = req.params;
+      const { force = false } = req.body || {};
+
       let campaign = await Campaign.findOne({ campaignId });
       if (!campaign && mongoose.Types.ObjectId.isValid(campaignId)) {
         campaign = await Campaign.findById(campaignId);
       }
       if (!campaign) {
         return res.status(404).json({ success: false, message: `Campaign '${campaignId}' not found.` });
+      }
+
+      // Guard: Prevent duplicate dispatches on COMPLETED campaigns
+      if (campaign.status === "COMPLETED") {
+        return res.status(400).json({
+          success: false,
+          message: `Campaign '${campaignId}' is already COMPLETED. Cannot re-dispatch emails.`,
+        });
+      }
+
+      // Guard: Duplicate prevention for already SENT campaigns unless explicitly forced
+      if (campaign.status === "SENT" && !force) {
+        return res.status(409).json({
+          success: false,
+          message: `Campaign '${campaignId}' has already been dispatched. Pass 'force: true' to re-dispatch.`,
+        });
       }
 
       const targetIds = campaign.targetCustomerIds || [];
@@ -1857,26 +2274,55 @@ app.post(
         if (u.id) userMap.set(String(u.id), u);
       }
 
+      console.log(
+        `[CAMPAIGN-EMAIL-DIAGNOSTIC] Starting dispatch for Campaign: ${campaign.campaignId} | Strategy: ${campaign.campaignType} | Total Targets: ${targetIds.length}`
+      );
+
       const results = [];
       const activityDocs = [];
 
       for (const cid of targetIds) {
         const u = userMap.get(String(cid));
-        const email = u?.email || "";
-        const name = u?.name || "Valued Customer";
+        const matched = (campaign.targetCustomers || []).find((tc) => String(tc.userId) === String(cid));
+        const email = (u?.email || matched?.email || "").trim();
+        const name = u?.name || matched?.name || "Valued Customer";
 
         if (!email) {
+          console.warn(`[CAMPAIGN-EMAIL-DIAGNOSTIC] Campaign: ${campaign.campaignId} | Customer: ${cid} | Status: failed | Reason: Missing email`);
           results.push({
             customerId: cid,
             name,
             email: "",
             success: false,
+            status: "invalid-address",
+            deliveryStatus: "invalid-address",
             error: "No email address found for customer",
           });
+          if (matched) {
+            matched.deliveryStatus = "invalid-address";
+          }
           continue;
         }
 
-        const emailContent = generateCampaignEmailPreviews(campaign, [{ ...u, userId: cid }], {
+        // Suppression / Unsubscribe guard: Do not send to customers who opted out
+        if (u?.marketingOptOut === true) {
+          console.log(`[CAMPAIGN-EMAIL-DIAGNOSTIC] Campaign: ${campaign.campaignId} | Recipient: ${maskEmail(email)} | Status: suppressed (marketingOptOut)`);
+          results.push({
+            customerId: cid,
+            name,
+            email,
+            success: false,
+            status: "suppressed",
+            deliveryStatus: "suppressed",
+            error: "Customer has opted out of marketing emails (marketingOptOut).",
+          });
+          if (matched) {
+            matched.deliveryStatus = "suppressed";
+          }
+          continue;
+        }
+
+        const emailContent = generateCampaignEmailPreviews(campaign, [{ ...(u || matched), userId: cid }], {
           storeUrl: getPublicStoreUrl(process.env.FRONTEND_URL || process.env.CLIENT_ORIGIN),
         }).recipients[0];
 
@@ -1898,6 +2344,15 @@ app.post(
           ...sendResult,
         });
 
+        // Update in-memory campaign customer tracking
+        if (matched) {
+          matched.deliveryStatus = sendResult.deliveryStatus || (sendResult.success ? "smtp-accepted" : "failed");
+          matched.dispatchedAt = sendResult.dispatchedAt || new Date().toISOString();
+          if (sendResult.providerMessageId) {
+            matched.providerMessageId = sendResult.providerMessageId;
+          }
+        }
+
         if (sendResult.success && u?._id) {
           activityDocs.push({
             userId: u._id,
@@ -1913,21 +2368,33 @@ app.post(
               mode: sendResult.mode,
               subject: sendResult.subject,
               dispatchedAt: sendResult.dispatchedAt,
+              deliveryStatus: sendResult.deliveryStatus || "smtp-accepted",
             },
           });
         }
       }
 
       const successfulCount = results.filter((r) => r.success).length;
+      const acceptedCount = results.filter((r) => r.status === "smtp-accepted" || (r.success && r.mode === "dry-run")).length;
+      const rejectedCount = results.filter((r) => r.status === "smtp-rejected").length;
+      const suppressedCount = results.filter((r) => r.status === "suppressed").length;
+      const failedCount = results.filter((r) => !r.success && r.status !== "suppressed" && r.status !== "smtp-rejected").length;
 
-      // If all dispatches failed, return failure with descriptive error
-      if (successfulCount === 0 && results.length > 0) {
+      console.log(
+        `[CAMPAIGN-EMAIL-DIAGNOSTIC] Completed dispatch for Campaign: ${campaign.campaignId} | Targets: ${results.length} | Accepted: ${acceptedCount} | Rejected: ${rejectedCount} | Suppressed: ${suppressedCount} | Failed: ${failedCount}`
+      );
+
+      // If all dispatches failed and none were suppressed, return failure with descriptive error
+      if (successfulCount === 0 && suppressedCount === 0 && results.length > 0) {
         const firstError = results[0]?.error || "Failed to execute retention strategy email dispatch.";
         return res.status(400).json({
           success: false,
           message: firstError,
           dispatchedCount: 0,
           failedCount: results.length,
+          acceptedCount: 0,
+          rejectedCount,
+          suppressedCount: 0,
           results,
         });
       }
@@ -1937,22 +2404,39 @@ app.post(
         await Activity.insertMany(activityDocs);
       }
 
-      // If campaign was PLANNED and at least one email was sent, transition status to SENT
+      // Persist delivery telemetry into campaign targetCustomers
+      campaign.markModified("targetCustomers");
+
+      // If campaign was PLANNED and at least one email was sent/accepted, transition status to SENT
       if (successfulCount > 0 && campaign.status === "PLANNED") {
         campaign.status = "SENT";
-        await campaign.save();
       }
+      await campaign.save();
+
+      const overallDeliveryStatus =
+        successfulCount === targetIds.length
+          ? (results[0]?.mode === "dry-run" ? "dry-run" : "smtp-accepted")
+          : successfulCount > 0
+          ? "partial-smtp-accepted"
+          : suppressedCount > 0
+          ? "suppressed"
+          : "failed";
 
       return res.json({
-        success: successfulCount > 0,
+        success: successfulCount > 0 || (suppressedCount > 0 && results.length === suppressedCount),
         campaignId: campaign.campaignId,
         campaignName: campaign.name,
         status: campaign.status,
         mode: results[0]?.mode || "dry-run",
         provider: results[0]?.provider || "dry-run",
+        deliveryStatus: overallDeliveryStatus,
         dispatchedCount: successfulCount,
         failedCount: results.length - successfulCount,
+        acceptedCount,
+        rejectedCount,
+        suppressedCount,
         totalTargeted: targetIds.length,
+        note: "Emails accepted by SMTP relay provider (smtp-accepted). Delivery to inbox depends on downstream mailbox routing.",
         results,
       });
     } catch (error) {
@@ -2051,6 +2535,44 @@ app.post("/api/churn/automatic-retention/trigger", authenticate, requireAdmin, a
 });
 
 /**
+ * POST /api/churn/automatic-retention/demo
+ * Executes a controlled DEMO live retention evaluation.
+ * - Enforces churnProbability > 0.50 strictly.
+ * - Extracts real behavioral features and ML predictions.
+ * - Generates real retention strategy and email content.
+ * - Delivers to process.env.DEMO_RETENTION_EMAIL (never hardcoded, protects real customer inboxes).
+ * - Bypasses existing customer cooldown for demonstration purposes without altering production database records.
+ * - Logs audit record with status="SENT", mode="demo-live", decision="demo_sent", metadata.isAutomatic=true, metadata.isDemo=true.
+ */
+app.post("/api/churn/automatic-retention/demo", authenticate, requireAdmin, async (req, res) => {
+  try {
+    const result = await executeAutomaticRetentionDemo({
+      triggeredBy: req.user?.email || "admin_demo_trigger",
+      models: { User, Activity, Order, AutomaticRetentionLog, Campaign },
+    });
+
+    if (!result.success) {
+      return res.status(400).json({
+        success: false,
+        message: result.error || result.message || "Demo retention evaluation could not be completed.",
+        result,
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Demo retention email dispatched successfully to ${result.demoRecipient}.`,
+      result,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to execute demo automatic retention evaluation.",
+    });
+  }
+});
+
+/**
  * GET /api/churn/automatic-retention/logs
  * Returns historical audit logs for automatic retention decisions.
  */
@@ -2104,7 +2626,7 @@ app.patch("/api/churn/automatic-retention/config", authenticate, requireAdmin, a
 const DISCLAIMER_RESULTS =
   "Results show observed changes in customer behavior and predicted churn risk between the campaign baseline and the latest available customer state. A reduction in predicted churn risk does not by itself prove that the campaign caused the improvement.";
 
-async function calculateCampaignResultsPayload() {
+export async function calculateCampaignResultsPayload() {
   const campaigns = await Campaign.find().sort({ createdAt: -1 }).lean();
 
   if (!campaigns || campaigns.length === 0) {
@@ -3186,8 +3708,8 @@ app.get("/api/churn/customer-360/:userId", authenticate, requireAdmin, async (re
 
     // Parallel read of related collections
     const [orders, activities, campaigns] = await Promise.all([
-      Order.find({ userId: user._id }).sort({ createdAt: -1 }).lean(),
-      Activity.find({ userId: user._id }).sort({ createdAt: -1 }).limit(50).lean(),
+      Order.find({ $or: [{ userId: user._id }, { userId: uid }] }).sort({ createdAt: -1 }).lean(),
+      Activity.find({ $or: [{ userId: user._id }, { userId: uid }] }).sort({ createdAt: -1 }).limit(50).lean(),
       Campaign.find({ targetCustomerIds: { $in: [uid, user.id, user.email].filter(Boolean) } })
         .sort({ createdAt: -1 })
         .lean(),
@@ -3259,12 +3781,13 @@ app.get("/api/churn/customer-360/:userId", authenticate, requireAdmin, async (re
     }));
 
     // Business Metrics
-    const totalSpend = Math.max(0, Number(features.total_spend) || 0);
-    const orderCount = orders.length;
+    const successfulOrders = orders.filter((o) => ["confirmed", "completed", "pending"].includes(o.status));
+    const orderCount = successfulOrders.length;
+    const totalSpend = Number(features.total_spend) || successfulOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
     const averageOrderValue = orderCount > 0 ? Number((totalSpend / orderCount).toFixed(2)) : 0;
     const churnProb = Number(prediction.churn_probability) || 0;
     const estimatedRevenueAtRisk = Number((totalSpend * churnProb).toFixed(2));
-    const lastOrder = orders.length > 0 ? orders[0] : null;
+    const lastOrder = successfulOrders.length > 0 ? successfulOrders[0] : null;
     const lastActivity = activities.length > 0 ? activities[0] : null;
 
     // Group 21 features into structured Telemetry
@@ -3473,17 +3996,18 @@ app.get("/api/churn/customer-360/:userId", authenticate, requireAdmin, async (re
       telemetry,
       orders: orders.map((o) => ({
         orderId: o._id.toString(),
+        orderNumber: o.orderNumber || `LW-${o._id.toString().slice(-6).toUpperCase()}`,
         createdAt: o.createdAt,
         itemsCount: o.items?.length || 0,
         subtotal: o.subtotal || o.total || 0,
         discount: o.discount || 0,
         shipping: o.shipping || 0,
         total: o.total || 0,
-        status: o.status || "completed",
+        status: o.status || "confirmed",
         items: (o.items || []).map((item) => ({
           productId: item.productId || item._id,
-          name: item.name || "Apparel Item",
-          price: item.price || 0,
+          name: item.productName || item.name || "Apparel Item",
+          price: item.unitPrice ?? item.price ?? 0,
           quantity: item.quantity || 1,
         })),
       })),
@@ -3527,57 +4051,193 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
 
   try {
     // 1. Infrastructure Latency Probes
-    let mongoStatus = "HEALTHY";
-    let mongoLatencyMs = 0;
+    let mongoStatus = mongoose.connection.readyState === 1 ? "HEALTHY" : "OFFLINE";
+    let mongoLatencyMs = null;
     try {
       const mStart = Date.now();
       if (mongoose.connection.readyState === 1 && mongoose.connection.db) {
         await mongoose.connection.db.admin().ping();
+        mongoLatencyMs = Math.max(1, Date.now() - mStart);
       }
-      mongoLatencyMs = Math.max(1, Date.now() - mStart);
     } catch {
       mongoStatus = "DEGRADED";
-      mongoLatencyMs = 50;
+      mongoLatencyMs = null;
     }
 
     let fastApiStatus = "HEALTHY";
-    let fastApiLatencyMs = 0;
+    let fastApiLatencyMs = null;
+    let liveModelMeta = null;
     const fastApiController = new AbortController();
     const fastApiTimeout = setTimeout(() => fastApiController.abort(), 3000);
     try {
       const fStart = Date.now();
-      const probeRes = await fetch(`${churnServiceUrl}/docs`, {
-        method: "HEAD",
+      const metaRes = await fetch(`${churnServiceUrl}/model/info`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
         signal: fastApiController.signal,
       });
       clearTimeout(fastApiTimeout);
       fastApiLatencyMs = Math.max(1, Date.now() - fStart);
-      fastApiStatus = probeRes.ok ? "HEALTHY" : "DEGRADED";
+      if (metaRes.ok) {
+        fastApiStatus = "HEALTHY";
+        liveModelMeta = await metaRes.json();
+      } else {
+        fastApiStatus = "DEGRADED";
+      }
     } catch {
       clearTimeout(fastApiTimeout);
       fastApiStatus = "OFFLINE";
-      fastApiLatencyMs = 0;
     }
 
+    // Load the active artifact metadata and monitoring reference for offline diagnostics.
+    let diskMeta = null;
+    let activeModelIdFromDisk = null;
+    let driftReference = null;
+    let featureImportance = {};
+    let modelComparison = [];
+    let candidateEvaluation = null;
+    const churnProjectRoot = path.join(REPO_ROOT, "ChurnProject");
+    const artifactRoot = path.join(churnProjectRoot, "artifacts");
+    try {
+      const activeTxtPath = path.join(artifactRoot, "active_model.txt");
+      if (fs.existsSync(activeTxtPath)) {
+        const activeId = fs.readFileSync(activeTxtPath, "utf8").trim();
+        if (/^[A-Za-z0-9_-]+$/.test(activeId)) {
+          activeModelIdFromDisk = activeId;
+          const activeArtifactDir = path.join(artifactRoot, activeId);
+          const metaPath = path.join(activeArtifactDir, "model_metadata.json");
+          const importancePath = path.join(activeArtifactDir, "feature_importance.json");
+          const driftReferencePath = path.join(activeArtifactDir, "drift_reference.json");
+          if (fs.existsSync(metaPath)) diskMeta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+          if (fs.existsSync(importancePath)) featureImportance = JSON.parse(fs.readFileSync(importancePath, "utf8"));
+          if (fs.existsSync(driftReferencePath)) driftReference = JSON.parse(fs.readFileSync(driftReferencePath, "utf8"));
+        }
+      }
+    } catch (error) {
+      console.warn("[MODEL HEALTH] Could not load active artifact diagnostics:", error.message);
+    }
+
+    try {
+      const candidateDirectories = fs.readdirSync(artifactRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^candidate_xgb_groupcv_[A-Za-z0-9_-]+$/.test(entry.name))
+        .filter((entry) => entry.name !== activeModelIdFromDisk)
+        .map((entry) => {
+          const metadataPath = path.join(artifactRoot, entry.name, "model_metadata.json");
+          if (!fs.existsSync(metadataPath)) return null;
+          const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+          return { id: entry.name, metadata };
+        })
+        .filter(Boolean)
+        .sort((left, right) => String(right.metadata.evaluation_date || "").localeCompare(String(left.metadata.evaluation_date || "")));
+      const candidate = candidateDirectories[0];
+      if (candidate) {
+        candidateEvaluation = {
+          modelId: candidate.id,
+          modelVersion: candidate.metadata.model_version ?? null,
+          classificationThreshold: candidate.metadata.classification_threshold ?? null,
+          groupCvRocAuc: candidate.metadata.auc_cv_group ?? null,
+          groupCvRocAucStd: candidate.metadata.auc_cv_group_std ?? null,
+          evaluation: candidate.metadata.evaluation ?? null,
+        };
+      }
+    } catch (error) {
+      console.warn("[MODEL HEALTH] Could not load candidate validation diagnostics:", error.message);
+    }
+
+    try {
+      const comparisonPath = path.join(artifactRoot, "research_tree_shap_fe_eval", "cv_fold_metrics.json");
+      if (fs.existsSync(comparisonPath)) {
+        const comparisons = JSON.parse(fs.readFileSync(comparisonPath, "utf8"));
+        modelComparison = Object.entries(comparisons).map(([name, metrics]) => ({
+          name,
+          evaluation: "development_group_cv",
+          rocAuc: metrics.roc_auc_mean ?? null,
+          rocAucStd: metrics.roc_auc_std ?? null,
+          prAuc: metrics.pr_auc_mean ?? null,
+          accuracy: metrics.accuracy_mean ?? null,
+          precision: metrics.precision_mean ?? null,
+          recall: metrics.recall_mean ?? null,
+          f1: metrics.f1_mean ?? null,
+          brier: metrics.brier_mean ?? null,
+        }));
+      }
+      const tuningPath = path.join(artifactRoot, "research_xgb_randomized_tuning", "randomized_search_results.json");
+      if (fs.existsSync(tuningPath)) {
+        const tuning = JSON.parse(fs.readFileSync(tuningPath, "utf8"));
+        const bestTrial = tuning.trials?.[0] || {};
+        modelComparison.push(
+          {
+            name: "XGBoost randomized-search baseline",
+            evaluation: "development_group_cv_nested",
+            rocAuc: tuning.baseline?.mean_auc ?? null,
+            rocAucStd: tuning.baseline?.std_auc ?? null,
+            prAuc: tuning.baseline?.mean_pr_auc ?? null,
+            accuracy: tuning.baseline?.accuracy ?? null,
+            precision: tuning.baseline?.precision ?? null,
+            recall: tuning.baseline?.recall ?? null,
+            f1: tuning.baseline?.f1 ?? null,
+          },
+          {
+            name: "XGBoost randomized-search best",
+            evaluation: "development_group_cv_nested",
+            rocAuc: tuning.best_group_cv_roc_auc ?? null,
+            prAuc: tuning.best_group_cv_pr_auc ?? null,
+            accuracy: bestTrial.oof_accuracy_at_0_5 ?? null,
+            precision: bestTrial.oof_precision_at_0_5 ?? null,
+            recall: bestTrial.oof_recall_at_0_5 ?? null,
+            f1: tuning.best_oof_f1_at_0_5 ?? null,
+          },
+        );
+      }
+    } catch (error) {
+      console.warn("[MODEL HEALTH] Could not load model comparison results:", error.message);
+    }
+
+    const m = { ...(diskMeta || {}), ...(liveModelMeta || {}) };
+    const activeModelId = activeModelIdFromDisk || m.model_id || m.dataset_hash || null;
+
     // 2. Model Metadata & Verified Artifact Identity
-    const activeModelId = "2b2147fd4057";
     const model = {
       activeModelId,
-      algorithm: "XGBoost Classifier + TreeSHAP",
-      datasetName: "LumaWear E-Commerce (7,912 training snapshots)",
-      trainingRows: 7912,
-      rawFeatureCount: 21,
-      transformedFeatureCount: 29,
-      cvRocAuc: 0.837,
-      cvRocAucStd: 0.0108,
-      trainRocAuc: 0.9736,
-      churnRate: 30.62,
+      algorithm: m.best_model || m.model_architecture || null,
+      modelVersion: m.model_version || null,
+      evaluationDate: m.evaluation_date || m.training_date || null,
+      datasetName: m.dataset_name || m.model_name || null,
+      trainingRows: m.n_rows ?? m.dev_rows ?? null,
+      rawFeatureCount: m.n_features_raw ?? null,
+      transformedFeatureCount: m.n_features_post_ohe ?? null,
+      // Cross-validation & In-sample Generalization
+      cvRocAuc: m.auc_cv_group ?? m.group_cv_roc_auc_mean ?? m.auc_cv ?? null,
+      cvRocAucStd: m.auc_cv_group_std ?? m.group_cv_roc_auc_std ?? m.auc_cv_std ?? null,
+      cvGroupRocAuc: m.auc_cv_group ?? null,
+      cvGroupRocAucStd: m.auc_cv_group_std ?? null,
+      trainRocAuc: m.auc_train ?? null,
+      overfitGap: m.overfit_gap ?? null,
+      testRocAuc: m.auc_test ?? null,
+      testPrAuc: m.pr_auc_test ?? null,
+      testAccuracy: m.accuracy_test ?? null,
+      testPrecision: m.precision_test ?? null,
+      testRecall: m.recall_test ?? null,
+      testF1: m.f1_test ?? null,
+      testConfusionMatrix: m.confusion_matrix_test ?? null,
+      churnRate: m.churn_rate ?? m.dev_churn_rate_pct ?? null,
+      classificationThreshold: m.classification_threshold ?? null,
+      candidateEvaluation,
+      evaluation: m.evaluation
+        ? {
+            ...m.evaluation,
+            holdout_status: m.evaluation.holdout_status
+              || (activeModelId === "2b2147fd4057" ? "historically_inspected_not_independent" : null),
+          }
+        : null,
+      featureImportance,
+      modelComparison,
       artifactIntegrity: {
-        pipeline: true,
-        shapExplainer: true,
-        schema: true,
-        featureOrder: true,
-        metadata: true,
+        pipeline: Boolean(activeModelId && fs.existsSync(path.join(artifactRoot, activeModelId, "churn_pipeline.joblib"))),
+        shapExplainer: Boolean(activeModelId && fs.existsSync(path.join(artifactRoot, activeModelId, "shap_explainer.joblib"))),
+        schema: Boolean(activeModelId && fs.existsSync(path.join(artifactRoot, activeModelId, "schema.json"))),
+        featureOrder: Boolean(activeModelId && fs.existsSync(path.join(artifactRoot, activeModelId, "feature_order.json"))),
+        metadata: Boolean(m.dataset_hash || m.model_name),
       },
     };
 
@@ -3617,6 +4277,7 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
     let sparseCustomers = 0;
     let zeroOrderCustomers = 0;
     let zeroActivityCustomers = 0;
+    let featureExtractionFailures = 0;
 
     for (const user of users || []) {
       const uid = String(user._id);
@@ -3635,8 +4296,9 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
           asOfDate,
         });
         customerFeaturesList.push(features);
-      } catch {
-        // Handle unextractable
+      } catch (error) {
+        featureExtractionFailures += 1;
+        console.warn("[MODEL HEALTH] Customer feature extraction failed:", error instanceof Error ? error.message : String(error));
       }
     }
     const featureExtractionLatencyMs = Math.max(1, Date.now() - featExtractStart);
@@ -3669,34 +4331,11 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
     const numCustomers = customerFeaturesList.length;
     const featureQuality = [];
 
-    // Training Baselines for Data Drift (from 7,912 training records)
-    const TRAINING_BASELINES = {
-      activity_event_count_30d: { mean: 12.4, std: 14.8 },
-      days_since_last_login: { mean: 18.2, std: 24.1 },
-      days_since_last_activity: { mean: 14.5, std: 20.3 },
-      days_since_last_order: { mean: 38.6, std: 42.1 },
-      login_count_30d: { mean: 3.8, std: 4.2 },
-      active_days_30d: { mean: 3.8, std: 4.1 },
-      page_views_30d: { mean: 8.6, std: 11.2 },
-      product_views_30d: { mean: 5.4, std: 7.8 },
-      cart_actions_30d: { mean: 1.8, std: 2.9 },
-      wishlist_actions_30d: { mean: 0.9, std: 1.8 },
-      order_count: { mean: 2.4, std: 2.1 },
-      orders_30d: { mean: 0.7, std: 0.9 },
-      total_spend: { mean: 556.2, std: 610.4 },
-      spend_30d: { mean: 142.8, std: 215.6 },
-      average_order_value: { mean: 217.3, std: 145.2 },
-      order_frequency: { mean: 0.52, std: 0.68 },
-      distinct_products_viewed_30d: { mean: 3.2, std: 4.1 },
-      distinct_categories_ordered: { mean: 1.4, std: 1.1 },
-      items_per_order: { mean: 2.1, std: 1.6 },
-      tenure_days: { mean: 145.2, std: 112.4 },
-    };
-
     const driftFeatures = [];
     let stableCount = 0;
     let warningCount = 0;
     let driftedCount = 0;
+    let unavailableCount = 0;
 
     for (const [featKey, category] of Object.entries(FEATURE_CATEGORIES)) {
       const isCategorical = featKey === "preferred_order_category";
@@ -3735,28 +4374,18 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
         status: missingPercentage === 0 ? "Optimal" : missingPercentage < 10 ? "Acceptable" : "Elevated Missing",
       });
 
-      // Drift computation
-      const baseline = TRAINING_BASELINES[featKey] || { mean: 1.0, std: 1.0 };
-      let driftScore = 0;
-      let status = "Stable";
-
-      if (!isCategorical && mean !== null) {
-        const zShift = baseline.std > 0 ? Math.abs(mean - baseline.mean) / baseline.std : 0;
-        driftScore = Number((zShift * 0.08).toFixed(4));
-        if (driftScore >= 0.25) {
-          status = "Drift Detected";
-          driftedCount += 1;
-        } else if (driftScore >= 0.10) {
-          status = "Warning";
-          warningCount += 1;
-        } else {
-          status = "Stable";
-          stableCount += 1;
-        }
+      const reference = driftReference?.[featKey];
+      const driftScore = numCustomers >= 30
+        ? populationStabilityIndex(reference, values)
+        : null;
+      const status = populationStabilityStatus(driftScore);
+      if (status === "Unavailable") {
+        unavailableCount += 1;
+      } else if (status === "Drift Detected") {
+        driftedCount += 1;
+      } else if (status === "Warning") {
+        warningCount += 1;
       } else {
-        // Categorical baseline stability
-        driftScore = 0.042;
-        status = "Stable";
         stableCount += 1;
       }
 
@@ -3764,12 +4393,14 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
         feature: featKey,
         label: formatFeatureLabel(featKey),
         category,
-        referenceMean: baseline.mean,
+        isCategorical,
+        referenceMean: reference?.mean ?? null,
         currentMean: mean,
-        referenceStd: baseline.std,
-        driftScore,
+        referenceStd: reference?.std ?? null,
+        driftScore: driftScore === null ? null : Number(driftScore.toFixed(4)),
         status,
-        interpretation: status === "Stable" ? "Stable distribution" : status === "Warning" ? "Moderate shift (monitor)" : "Distribution change detected",
+        sampleSize: numCustomers,
+        interpretation: status === "Stable" ? "Stable distribution" : status === "Warning" ? "Moderate shift (monitor)" : status === "Drift Detected" ? "Distribution change detected" : "Insufficient live sample or training reference",
       });
     }
 
@@ -3777,7 +4408,7 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
     driftFeatures.sort((a, b) => b.driftScore - a.driftScore);
 
     // 5. Prediction Health & Vectorized Batch Scoring
-    let batchInferenceLatencyMs = 0;
+    let batchInferenceLatencyMs = null;
     let predictions = [];
     let predictionSuccess = false;
 
@@ -3806,10 +4437,12 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
 
     const totalScored = predictions.length;
     const failedScored = customerFeaturesList.length - totalScored;
-    const successRate = customerFeaturesList.length > 0 ? Number(((totalScored / customerFeaturesList.length) * 100).toFixed(1)) : 100;
+    const successRate = customerFeaturesList.length > 0
+      ? Number(((totalScored / customerFeaturesList.length) * 100).toFixed(1))
+      : null;
 
-    let avgProb = 0;
-    let medProb = 0;
+    let avgProb = null;
+    let medProb = null;
     let lowCount = 0;
     let medCount = 0;
     let highCount = 0;
@@ -3869,7 +4502,7 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
       alerts.push({
         type: "success",
         title: "Inference Engine Healthy",
-        message: `FastAPI responded in ${fastApiLatencyMs}ms. XGBoost pipeline (2b2147fd4057) is operational.`,
+        message: `FastAPI responded in ${fastApiLatencyMs}ms. ${model.algorithm || "Active model"} is operational.`,
       });
     }
 
@@ -3890,9 +4523,9 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
     }
 
     alerts.push({
-      type: "info",
-      title: "Data Quality Verified",
-      message: `21 raw behavioral features evaluated across ${users.length} registered accounts with zero schema violations.`,
+      type: featureExtractionFailures > 0 ? "warning" : "info",
+      title: featureExtractionFailures > 0 ? "Feature Extraction Incomplete" : "Feature Extraction Complete",
+      message: `Features extracted for ${customerFeaturesList.length} of ${users.length} registered accounts across ${Object.keys(FEATURE_CATEGORIES).length} behavioral fields; ${featureExtractionFailures} extraction failure(s).`,
     });
 
     const totalAnalyticsLatencyMs = Date.now() - startTime;
@@ -3905,7 +4538,7 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
           service: "LumaWear Express REST Gateway",
           port: 4000,
           status: "HEALTHY",
-          latencyMs: 1,
+          latencyMs: Math.max(1, Date.now() - startTime),
           lastChecked: new Date().toISOString(),
         },
         fastapi: {
@@ -3942,16 +4575,18 @@ app.get("/api/churn/model-health", authenticate, requireAdmin, async (_req, res)
           stable: "< 0.10",
           warning: "0.10–0.25",
           driftDetected: ">= 0.25",
+          minimumSampleSize: 30,
         },
         summary: {
           stableFeatureCount: stableCount,
           warningFeatureCount: warningCount,
           driftedFeatureCount: driftedCount,
+          unavailableFeatureCount: unavailableCount,
           totalFeaturesEvaluated: 21,
         },
         features: driftFeatures,
         disclaimer:
-          "Drift indicates that the distribution of incoming customer data has changed relative to the reference distribution. It does not by itself prove that model performance has degraded.",
+          "PSI compares live features with the active model's training-cohort histogram. PSI >= 0.10 is a warning; >= 0.25 is drift. At least 30 live customers are required. Drift alone is not model degradation: confirm with labeled outcome metrics before retraining.",
       },
       predictionHealth,
       alerts,
@@ -4053,6 +4688,9 @@ app.get("/api/churn/predict/:userId", authenticate, requireAdmin, async (req, re
 });
 
 async function start() {
+  if (process.env.NODE_ENV === "production") {
+    validateProductionSecrets();
+  }
   await mongoose.connect(MONGODB_URI, {
     dbName: MONGODB_DB,
     serverSelectionTimeoutMS: 10000,
@@ -4080,7 +4718,7 @@ async function start() {
     Campaign,
   });
 
-  app.listen(PORT, () => console.log(`LumaWear backend running at http://localhost:${PORT}`));
+  app.listen(PORT, HOST, () => console.log(`LumaWear backend running at http://${HOST === "0.0.0.0" ? "localhost" : HOST}:${PORT}`));
 }
 
 if (process.env.NODE_ENV !== "test" && !process.execArgv.includes("--test") && !process.argv.some((a) => a.includes("test"))) {
@@ -4090,5 +4728,19 @@ if (process.env.NODE_ENV !== "test" && !process.execArgv.includes("--test") && !
   });
 }
 
-export { app, Product, Order, User, Activity, RefreshToken, Campaign, ChurnPredictionSnapshot, AutomaticRetentionLog };
-
+export {
+  app,
+  Product,
+  Order,
+  User,
+  Activity,
+  RefreshToken,
+  Campaign,
+  ChurnPredictionSnapshot,
+  AutomaticRetentionLog,
+  resolveClientOrigin,
+  getTrustedFrontendOrigins,
+  generateUnsubscribeToken,
+  verifyUnsubscribeToken,
+  validateProductionSecrets,
+};

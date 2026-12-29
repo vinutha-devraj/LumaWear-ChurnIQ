@@ -32,13 +32,13 @@ export default function CampaignHistory({ onSelectClusterTab }) {
     fetchCampaigns();
   }, [statusFilter]);
 
-  const handleStatusTransition = async (campaignId, targetStatus) => {
+  const handleStatusTransition = async (campaignId, targetStatus, allowSimulation = false) => {
     setActionLoadingId(campaignId);
     setError("");
     try {
       const res = await api(`/churn/campaigns/${campaignId}/status`, {
         method: "PATCH",
-        body: JSON.stringify({ status: targetStatus }),
+        body: JSON.stringify({ status: targetStatus, allowSimulation }),
       });
       if (res.success && res.campaign) {
         setCampaigns((prev) =>
@@ -162,7 +162,13 @@ export default function CampaignHistory({ onSelectClusterTab }) {
                 Cancel
               </button>
               <button
-                onClick={() => handleStatusTransition(confirmDialog.campaign.campaignId, confirmDialog.targetStatus)}
+                onClick={() =>
+                  handleStatusTransition(
+                    confirmDialog.campaign.campaignId,
+                    confirmDialog.targetStatus,
+                    confirmDialog.targetStatus === "SENT"
+                  )
+                }
                 className={`px-4 py-2 text-xs font-semibold text-white rounded-xl shadow-sm ${
                   confirmDialog.targetStatus === "CANCELLED"
                     ? "bg-rose-700 hover:bg-rose-800"

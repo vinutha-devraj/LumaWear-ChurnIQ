@@ -158,7 +158,38 @@ test("Automatic Retention REST API Integration Suite", async (t) => {
         "Content-Type": "application/json",
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify({ threshold: 0.70, cooldownDays: 7 }),
+      body: JSON.stringify({ threshold: 0.50, cooldownDays: 7 }),
     });
+  });
+
+  await t.test("POST /api/churn/automatic-retention/demo rejects unauthenticated requests with 401", async () => {
+    const res = await fetch(`${baseUrl}/api/churn/automatic-retention/demo`, {
+      method: "POST",
+    });
+    assert.equal(res.status, 401);
+  });
+
+  await t.test("POST /api/churn/automatic-retention/demo rejects non-admin users with 403", async () => {
+    if (!customerToken) return;
+    const res = await fetch(`${baseUrl}/api/churn/automatic-retention/demo`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  await t.test("POST /api/churn/automatic-retention/demo executes demo evaluation for admin", async () => {
+    const res = await fetch(`${baseUrl}/api/churn/automatic-retention/demo`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+    });
+
+    // Should return 200 (if demo sent) or 400 (if no >50% customer qualifies or demo email not set)
+    assert.ok([200, 400].includes(res.status));
+    const data = await res.json();
+    assert.ok(data.message !== undefined);
   });
 });
